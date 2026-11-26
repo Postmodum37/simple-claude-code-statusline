@@ -272,23 +272,78 @@ func (r identityRow) fit(width int, wide bool) []span {
 	if len(build()) == 0 {
 		return clipSpans([]span{{"Model —", cMuted}}, width)
 	}
-	row, ok := fitSteps(width, build, []func(){
-		func() { l.agent = false },
-		func() { l.fileCounts = false },
-		func() { l.aheadBehind = false },
-		func() { l.pr = false },
-		func() { l.shortTitle = true },
-		func() { l.shortBranch = true },
-		func() { l.shortDir = true },
-		func() { l.showBranch = r.worktree == "" },
-		func() { l.effort = false },
-		func() { l.showDir = r.title == "" && r.branch == "" && r.worktree == "" },
-		func() { l.showGit = r.title == "" },
-	})
-	if ok {
+	steps := []shed{
+		{&l.agent, false},
+		{&l.fileCounts, false},
+		{&l.aheadBehind, false},
+		{&l.pr, false},
+		{&l.shortTitle, true},
+		{&l.shortBranch, true},
+		{&l.shortDir, true},
+	}
+	if r.worktree != "" {
+		steps = append(steps, shed{&l.showBranch, false})
+	}
+	steps = append(steps, shed{&l.effort, false})
+	if r.title != "" || r.branch != "" || r.worktree != "" {
+		steps = append(steps, shed{&l.showDir, false})
+	}
+	if row, ok := fitSteps(width, build, steps, false); ok {
 		return row
 	}
+	if row, ok := r.fitTitledGit(width); ok {
+		return row
+	}
+	if r.title != "" {
+		l.showGit = false
+		if row := build(); spansWidth(row) <= width {
+			return row
+		}
+	}
 	return r.fitMinimal(width)
+}
+
+// Narrowest Git label (branch or worktree name) and title kept together in
+// fitTitledGit before the Git group gives way.
+const minTitledGitCells = 6
+
+// fitTitledGit keeps title │ Git │ model in a narrow titled row after the
+// directory is gone. The Git label (worktree, else branch) gives way first:
+// the title keeps up to 12 cells as long as the Git label can still show at
+// least minTitledGitCells, then the title shrinks to that floor too. Floors
+// are measured cells, so wide characters can't leave a label a cell short.
+func (r identityRow) fitTitledGit(width int) ([]span, bool) {
+	name, color, pre, post := r.branch, cAccent, "", ""
+	if r.worktree != "" {
+		name, color, pre, post = r.worktree, cMuted, "[wt:", "]"
+	}
+	if r.title == "" || name == "" {
+		return nil, false
+	}
+	var model []span
+	room := width - 3 - cellWidth(pre+post) // one " │ " between title and Git
+	if r.model != "" {
+		model = r.modelHead()
+		room -= 3 + spansWidth(model)
+	}
+	titleMax, gitMax := min(cellWidth(r.title), shortLabelCells), min(cellWidth(name), shortLabelCells)
+	titleFloor, gitFloor := min(titleMax, minTitledGitCells), min(gitMax, minTitledGitCells)
+	for budget := titleMax; budget >= titleFloor; budget-- {
+		title := clipText(r.title, budget, false)
+		if cellWidth(title) < titleFloor {
+			break
+		}
+		git := clipText(name, min(gitMax, room-cellWidth(title)), true)
+		if cellWidth(git) < gitFloor {
+			continue
+		}
+		groups := []group{{{{title, cWhite}}}, {{{pre + git + post, color}}}}
+		if model != nil {
+			groups = append(groups, group{model})
+		}
+		return joinGroups(groups), true
+	}
+	return nil, false
 }
 
 func (r identityRow) build(l identityLayout) []span {
@@ -556,21 +611,23 @@ func (r usageRow) fit(width int, wide bool) []span {
 		duration:   wide,
 	}
 	build := func() []span { return r.build(l) }
-	row, ok := fitSteps(width, build, []func(){
-		func() { l.duration = false },
-		func() { l.cost = false },
-		func() { l.estimate = false },
-		func() { l.bar = false },
-		func() { l.parenReset = false },
-		func() { l.pct = false },
-		func() { l.reset[1] = false },
-		func() { l.reset[0] = false },
-		func() { l.pair = false },
-		func() { l.shortAlert = true },
-		func() { l.label = false },
-		func() { l.window[1] = false },
-		func() { l.window[0] = false },
-	})
+	// Parts shed to fit come back, most important first, where they still
+	// fit: once the windows are gone, "Ctx 97%!" can return in 8 cells.
+	row, ok := fitSteps(width, build, []shed{
+		{&l.duration, false},
+		{&l.cost, false},
+		{&l.estimate, false},
+		{&l.bar, false},
+		{&l.parenReset, false},
+		{&l.pct, false},
+		{&l.reset[1], false},
+		{&l.reset[0], false},
+		{&l.pair, false},
+		{&l.shortAlert, true},
+		{&l.label, false},
+		{&l.window[1], false},
+		{&l.window[0], false},
+	}, true)
 	if ok {
 		return row
 	}

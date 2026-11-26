@@ -237,19 +237,41 @@ func joinWords(pieces [][]span) []span {
 	return out
 }
 
-// fitSteps builds a row, then applies degradation steps in order, rebuilding
-// after each one, until the row fits in width cells. It reports whether the
-// final build fits.
-func fitSteps(width int, build func() []span, steps []func()) ([]span, bool) {
+// shed is one degradation step: it sets a layout flag to the value that
+// hides or shortens a part of the row.
+type shed struct {
+	flag *bool
+	to   bool
+}
+
+// fitSteps builds a row, then applies the steps in order, least important
+// first, rebuilding after each, until the row fits in width cells. With
+// restore, it then gives back each part it shed, most important first,
+// wherever that part still fits. It reports whether the row fits.
+func fitSteps(width int, build func() []span, steps []shed, restore bool) ([]span, bool) {
 	row := build()
-	for _, step := range steps {
-		if spansWidth(row) <= width {
-			return row, true
-		}
-		step()
+	before := make([]bool, len(steps))
+	n := 0
+	for ; n < len(steps) && spansWidth(row) > width; n++ {
+		before[n] = *steps[n].flag
+		*steps[n].flag = steps[n].to
 		row = build()
 	}
-	return row, spansWidth(row) <= width
+	if spansWidth(row) > width {
+		return row, false
+	}
+	for i := n - 1; restore && i >= 0; i-- {
+		if before[i] == steps[i].to {
+			continue // the step changed nothing
+		}
+		*steps[i].flag = before[i]
+		if candidate := build(); spansWidth(candidate) <= width {
+			row = candidate
+		} else {
+			*steps[i].flag = steps[i].to
+		}
+	}
+	return row, true
 }
 
 // paintSpans writes spans with their colors; it owns every color reset.

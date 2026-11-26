@@ -160,17 +160,20 @@ func TestRenderRichRows(t *testing.T) {
 		{100,
 			"статус 🧑‍💻 u… │ laima/local │ …ne-uplift-b [wt:…tatusline-b] │ Opus 5.5⚡∅ · high",
 			"Ctx ▓▓▓▓▓▓▓░ 970k/1m · 97% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m"},
-		// Title present: directory, then the worktree group, give way first.
+		// Title present: the directory gives way, the worktree shrinks.
 		{48,
-			"статус 🧑‍💻 u… │ Opus 5.5⚡∅",
+			"статус 🧑‍💻 u… │ [wt:…tusline-b] │ Opus 5.5⚡∅",
 			"Ctx 970k/1m · compact! │ 5h 22% · 7d 11%"},
+		{40,
+			"статус… │ [wt:…line-b] │ Opus 5.5⚡∅",
+			"Ctx 97% · compact! │ 5h 22% · 7d 11%"},
 		{32,
 			"статус 🧑‍💻 u… │ Opus 5.5⚡∅",
 			"Ctx 97%! │ 5h 22% · 7d 11%"},
 		// Below the 12-cell title, the title shrinks beside the model...
 		{24,
 			"стату… │ Opus 5.5⚡∅",
-			"97%! │ 5h 22%"},
+			"Ctx 97%! │ 5h 22%"},
 		// ...until both can't fit minimally, then the model goes.
 		{10,
 			"стату…",
@@ -549,6 +552,61 @@ func TestRenderIdentityDropOrder(t *testing.T) {
 	}
 }
 
+func TestRenderTitledRowKeepsGit(t *testing.T) {
+	s := &StdinData{
+		SessionName: "uplift",
+		Model:       ModelInfo{ID: "claude-opus-5-5"},
+		CWD:         "/r/repo/sub",
+		Workspace:   WorkspaceInfo{ProjectDir: "/r/repo"},
+	}
+	git := &GitStatus{Branch: "feature/statusline-uplift-a"}
+	tests := []struct {
+		width int
+		want  string
+	}{
+		{32, "uplift │ …ne-uplift-a │ Opus 5.5"}, // regular steps: directory gone, branch at 12
+		{31, "uplift │ …e-uplift-a │ Opus 5.5"},  // the branch shrinks first
+		{26, "uplift │ …ift-a │ Opus 5.5"},       // down to 6 cells
+		{25, "uplift │ Opus 5.5"},                // then the Git group gives way
+	}
+	for _, tt := range tests {
+		if got := plainText(newIdentityRow(s, git, "").fit(tt.width, false)); got != tt.want {
+			t.Errorf("width %d:\n got %q\nwant %q", tt.width, got, tt.want)
+		}
+	}
+
+	// A long title shrinks after the branch reaches its minimum.
+	s.SessionName = "statusline uplift work"
+	if got := plainText(newIdentityRow(s, git, "").fit(28, false)); got != "statusl… │ …ift-a │ Opus 5.5" {
+		t.Errorf("long title at 28: got %q", got)
+	}
+
+	// Floors are measured cells: a 6-cell clip of CJK text is only 5 cells,
+	// so the branch takes 7 and the title gives up the difference.
+	s.SessionName = "abcdefghijklm"
+	cjk := &GitStatus{Branch: "漢字漢字漢字漢字"}
+	if got := plainText(newIdentityRow(s, cjk, "").fit(27, false)); got != "abcde… │ …字漢字 │ Opus 5.5" {
+		t.Errorf("CJK branch at 27: got %q", got)
+	}
+	s.SessionName = "漢字漢字漢字漢字"
+	if got := plainText(newIdentityRow(s, git, "").fit(27, false)); got != "漢字漢… │ …ift-a │ Opus 5.5" {
+		t.Errorf("CJK title at 27: got %q", got)
+	}
+
+	// A worktree keeps its [wt:] marker while it shrinks.
+	s.SessionName = "uplift"
+	s.Worktree = &WorktreeInfo{Name: "statusline-uplift-b"}
+	for width, want := range map[int]string{
+		31: "uplift │ [wt:…ift-b] │ Opus 5.5",
+		36: "uplift │ [wt:…e-uplift-b] │ Opus 5.5",
+		25: "uplift │ Opus 5.5",
+	} {
+		if got := plainText(newIdentityRow(s, git, "").fit(width, false)); got != want {
+			t.Errorf("worktree width %d:\n got %q\nwant %q", width, got, want)
+		}
+	}
+}
+
 func TestRenderMinimalIdentity(t *testing.T) {
 	_, row1, row2 := renderAt(t, &StdinData{}, nil, CompactInfo{}, 100)
 	if row1 != "Model —" || row2 != "Ctx —" {
@@ -784,6 +842,27 @@ func TestRenderSession(t *testing.T) {
 		}
 		if _, _, row2 := renderAt(t, s, nil, CompactInfo{}, 48); row2 != "Ctx —" {
 			t.Errorf("%s: compact row omits session totals, got %q", tt.name, row2)
+		}
+	}
+}
+
+func TestRenderUsageRestoresShedParts(t *testing.T) {
+	r := newUsageRow(mockupStdin(), CompactInfo{Enabled: true, ThresholdPct: 30}, testNow) // crossed
+	tests := []struct {
+		width int
+		want  string
+	}{
+		{7, "32%!"},
+		{8, "Ctx 32%!"},       // "Ctx " comes back once the windows are gone
+		{11, "Ctx 32%!"},      // tokens need 12
+		{12, "Ctx 316k/1m!"},  // tokens come back too
+		{13, "32%! │ 5h 22%"}, // the 5h window outranks both
+		{17, "Ctx 32%! │ 5h 22%"},
+		{26, "Ctx 32%! │ 5h 22% · 7d 11%"},
+	}
+	for _, tt := range tests {
+		if got := plainText(r.fit(tt.width, false)); got != tt.want {
+			t.Errorf("width %d:\n got %q\nwant %q", tt.width, got, tt.want)
 		}
 	}
 }
