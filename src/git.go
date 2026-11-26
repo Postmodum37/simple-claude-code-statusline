@@ -112,15 +112,6 @@ func writeGitCache(path string, cache *GitCache) error {
 	return os.Rename(tmpName, path)
 }
 
-// truncateBranch truncates a branch name to maxLen runes, appending "…" if truncated.
-func truncateBranch(branch string, maxLen int) string {
-	runes := []rune(branch)
-	if len(runes) <= maxLen {
-		return branch
-	}
-	return string(runes[:maxLen-1]) + "…"
-}
-
 // gitCachePath returns the cache file path for a given project directory.
 func gitCachePath(projectDir, cacheDir string) string {
 	checksum := crc32.ChecksumIEEE([]byte(projectDir))
@@ -142,7 +133,8 @@ func runGit(projectDir string, args ...string) string {
 }
 
 // GetGitStatus returns the current git status for projectDir, using a file cache
-// in cacheDir with a 5-second TTL. Returns nil if projectDir is empty or not a git repo.
+// in cacheDir with a 5-second TTL. The branch name is returned in full; the
+// renderer shortens it to fit, keeping the distinguishing end. Returns nil if projectDir is empty or not a git repo.
 func GetGitStatus(projectDir, cacheDir string) *GitStatus {
 	if projectDir == "" {
 		return nil
@@ -166,8 +158,6 @@ func GetGitStatus(projectDir, cacheDir string) *GitStatus {
 			return nil // not a git repo
 		}
 	}
-	status.Branch = truncateBranch(status.Branch, 20)
-
 	// Write cache (best effort)
 	writeGitCache(cachePath, &GitCache{FetchedAt: time.Now().Unix(), Status: status})
 

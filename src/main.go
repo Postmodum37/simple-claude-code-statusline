@@ -1,6 +1,9 @@
 package main
 
-import "os"
+import (
+	"os"
+	"time"
+)
 
 func main() {
 	stdin, err := ParseStdin(os.Stdin)
@@ -17,5 +20,9 @@ func main() {
 	compactCfg := DefaultCompactConfig(os.Getenv("HOME"), stdin.Workspace.ProjectDir, stdin.Model.ID)
 	compact := GetCompactThreshold(stdin.ContextWindow.ContextWindowSize, compactCfg)
 
-	Render(os.Stdout, stdin, git, compact)
+	Render(os.Stdout, stdin, git, compact, renderOptions{
+		width: contentWidth(os.Getenv("COLUMNS")),
+		home:  os.Getenv("HOME"),
+		now:   time.Now(),
+	})
 }

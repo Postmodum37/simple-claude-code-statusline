@@ -131,6 +131,15 @@ func TestAbbreviatePath(t *testing.T) {
 			"/Users/t",
 			"/tmp",
 		},
+		{"sibling with shared prefix is not inside the project", "/work/app2/src", "/work/app", "/home/u", "/w/a/src"},
+		{"project dir with trailing slash", "/work/app/src", "/work/app/", "/home/u", "app/src"},
+		{"home boundary: sibling of home is not ~", "/Users/tom2/code/x", "", "/Users/tom", "/U/t/c/x"},
+		{"home itself", "/Users/t", "", "/Users/t", "~"},
+		{"home with trailing slash", "/Users/t/a/b", "", "/Users/t/", "~/a/b"},
+		{"root", "/", "", "/Users/t", "/"},
+		{"root home is not abbreviated", "/srv/a/b", "", "/", "/s/a/b"},
+		{"empty", "", "/work/app", "/Users/t", ""},
+		{"multi-byte intermediates keep whole runes", "/Users/t/Ärger/日本/.ünsichtbar/end", "", "/Users/t", "~/Ä/日/.ü/end"},
 	}
 	for _, tt := range tests {
 		got := AbbreviatePath(tt.cwd, tt.projectDir, tt.home)

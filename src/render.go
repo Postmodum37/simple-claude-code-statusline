@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
+	"math"
 	"strings"
 	"time"
 )
@@ -169,204 +169,489 @@ func effortColor(level string) string {
 
 // --- Progress bar ---
 
-// buildProgressBar builds a 20-character progress bar in the given color with
-// an optional compact marker.
-func buildProgressBar(pct int, color string, compactEnabled bool, compactThresholdPct int) string {
-	const barWidth = 20
+// contextBarWidth is the wide row's context bar length in cells.
+const contextBarWidth = 8
 
-	filled := min(max(pct*barWidth/100, 0), barWidth)
-	markerPos := min(max(compactThresholdPct*barWidth/100, 0), barWidth-1)
-
-	var b strings.Builder
-	for i := 0; i < barWidth; i++ {
-		switch {
-		case i < filled:
-			b.WriteString(paint(color, "▓"))
-		case compactEnabled && i == markerPos:
-			b.WriteString(paint(cWarn, "▒"))
-		default:
-			b.WriteString(paint(cMuted, "░"))
-		}
-	}
-	return b.String()
-}
-
-// --- Separator ---
-
-func sep() string {
-	return " " + paint(cMuted, "│") + " "
+// buildProgressBar renders a bar of width cells as a filled span in color and
+// a muted track.
+func buildProgressBar(pct, width int, color string) (fill, track span) {
+	filled := min(max(pct*width/100, 0), width)
+	return span{strings.Repeat("▓", filled), color}, span{strings.Repeat("░", width-filled), cMuted}
 }
 
 // --- Render ---
 
-// Render writes two lines of ANSI-formatted statusline output to w.
-func Render(w io.Writer, stdin *StdinData, git *GitStatus, compact CompactInfo) {
-	fmt.Fprintf(w, "%s\n%s", buildRow1(stdin, git), buildRow2(stdin, compact, time.Now()))
+// Render writes the two statusline rows to w, each fitted to opts.width.
+func Render(w io.Writer, stdin *StdinData, git *GitStatus, compact CompactInfo, opts renderOptions) {
+	identity, usage := renderRows(stdin, git, compact, opts)
+	paintSpans(w, identity)
+	io.WriteString(w, "\n")
+	paintSpans(w, usage)
 }
 
-// buildRow1 constructs: {model}[⚡][∅][•{effort}] [{agent}] │ {dir} │ {branch} [wt:{worktree}] {git_status} [#PR {state}] │ {+N/-M}
-func buildRow1(stdin *StdinData, git *GitStatus) string {
-	var parts []string
+// renderRows builds both rows as plain spans. Each row is fitted on its own,
+// so a long branch never costs the quota windows their space.
+func renderRows(stdin *StdinData, git *GitStatus, compact CompactInfo, opts renderOptions) (identity, usage []span) {
+	width := max(opts.width, 1)
+	wide := width >= wideMinWidth
+	return newIdentityRow(stdin, git, opts.home).fit(width, wide),
+		newUsageRow(stdin, compact, opts.now).fit(width, wide)
+}
 
-	// Model + fast + thinking-off + effort + agent
-	modelPart := paint(cWhite, ModelDisplayName(stdin.Model.ID, stdin.Model.DisplayName))
-	if stdin.FastMode {
-		modelPart += paint(cWarn, "⚡")
-	}
-	// Thinking is on by default (and can't be disabled on some models), so
-	// only the exception is marked.
-	if stdin.Thinking != nil && !stdin.Thinking.Enabled {
-		modelPart += paint(cMuted, "∅")
-	}
-	if stdin.Effort != nil && stdin.Effort.Level != "" {
-		modelPart += paint(cMuted, "•") + paint(effortColor(stdin.Effort.Level), stdin.Effort.Level)
-	}
-	if stdin.Agent.Name != "" {
-		modelPart += " " + paint(cMuted, "["+stdin.Agent.Name+"]")
-	}
-	parts = append(parts, modelPart)
+// --- Row 1: identity ---
 
-	// Directory
-	if dir := AbbreviatePath(stdin.CWD, stdin.Workspace.ProjectDir, os.Getenv("HOME")); dir != "" {
-		parts = append(parts, paint(cAccent, dir))
+// Label limits applied before identifying groups are dropped.
+const (
+	shortLabelCells = 12 // title, branch, worktree
+	shortPathCells  = 14 // directory
+)
+
+// identityRow is row 1's data: {title} │ {dir} │ {branch} [wt:{name}] {git status} {PR} │ {model}[⚡][∅] · {effort} [{agent}]
+type identityRow struct {
+	title, dir, branch, worktree string
+	git                          *GitStatus // nil unless a branch was resolved
+	pr                           *PRInfo
+	model, effort, agent         string
+	fast, thinkingOff            bool
+}
+
+// identityLayout selects which parts of row 1 are shown and how.
+type identityLayout struct {
+	attachEffort                         bool // "Opus 5.5·high" instead of "Opus 5.5 · high"
+	agent, fileCounts, aheadBehind, pr   bool
+	shortTitle, shortBranch, shortDir    bool
+	showBranch, effort, showDir, showGit bool
+}
+
+func newIdentityRow(stdin *StdinData, git *GitStatus, home string) identityRow {
+	dir := stdin.Workspace.CurrentDir
+	if dir == "" {
+		dir = stdin.CWD
 	}
-
-	// Git
-	if git != nil && git.Branch != "" {
-		gitPart := paint(cAccent, git.Branch)
-
-		worktreeName := stdin.Workspace.GitWorktree
-		if stdin.Worktree != nil && stdin.Worktree.Name != "" {
-			worktreeName = stdin.Worktree.Name
+	r := identityRow{
+		title: cleanLabel(stdin.SessionName),
+		dir:   cleanLabel(AbbreviatePath(dir, stdin.Workspace.ProjectDir, home)),
+		pr:    stdin.PR,
+		model: cleanLabel(ModelDisplayName(stdin.Model.ID, stdin.Model.DisplayName)),
+		agent: cleanLabel(stdin.Agent.Name),
+		fast:  stdin.FastMode,
+		// Thinking is on by default (and can't be disabled on some models),
+		// so only the exception is marked.
+		thinkingOff: stdin.Thinking != nil && !stdin.Thinking.Enabled,
+	}
+	if git != nil {
+		if branch := cleanLabel(git.Branch); branch != "" {
+			r.branch, r.git = branch, git
 		}
-		if worktreeName != "" {
-			gitPart += " " + paint(cMuted, "[wt:"+worktreeName+"]")
+	}
+	r.worktree = cleanLabel(stdin.Workspace.GitWorktree)
+	if stdin.Worktree != nil {
+		if name := cleanLabel(stdin.Worktree.Name); name != "" {
+			r.worktree = name
 		}
+	}
+	if stdin.Effort != nil {
+		r.effort = cleanLabel(stdin.Effort.Level)
+	}
+	return r
+}
 
+func (r identityRow) fit(width int, wide bool) []span {
+	l := identityLayout{
+		attachEffort: !wide,
+		agent:        wide,
+		fileCounts:   wide,
+		aheadBehind:  true,
+		pr:           true,
+		showBranch:   true,
+		effort:       true,
+		showDir:      true,
+		showGit:      true,
+	}
+	build := func() []span { return r.build(l) }
+	if len(build()) == 0 {
+		return clipSpans([]span{{"Model —", cMuted}}, width)
+	}
+	row, ok := fitSteps(width, build, []func(){
+		func() { l.agent = false },
+		func() { l.fileCounts = false },
+		func() { l.aheadBehind = false },
+		func() { l.pr = false },
+		func() { l.shortTitle = true },
+		func() { l.shortBranch = true },
+		func() { l.shortDir = true },
+		func() { l.showBranch = r.worktree == "" },
+		func() { l.effort = false },
+		func() { l.showDir = r.title == "" && r.branch == "" && r.worktree == "" },
+		func() { l.showGit = r.title == "" },
+	})
+	if ok {
+		return row
+	}
+	return r.fitMinimal(width)
+}
+
+func (r identityRow) build(l identityLayout) []span {
+	var groups []group
+	if r.title != "" {
+		title := r.title
+		if l.shortTitle {
+			title = clipText(title, shortLabelCells, false)
+		}
+		groups = append(groups, group{{{title, cWhite}}})
+	}
+	if l.showDir && r.dir != "" {
+		dir := r.dir
+		if l.shortDir {
+			dir = clipText(dir, shortPathCells, true)
+		}
+		groups = append(groups, group{{{dir, cAccent}}})
+	}
+	if l.showGit {
+		groups = append(groups, group{r.gitSpans(l)})
+	}
+	if r.model != "" {
+		groups = append(groups, r.modelGroup(l))
+	}
+	return joinGroups(groups)
+}
+
+// gitSpans renders the Git group. The worktree comes from Claude Code's input,
+// so it shows even when the Git lookup failed; counts and the PR badge need a
+// resolved branch.
+func (r identityRow) gitSpans(l identityLayout) []span {
+	short := func(s string) string {
+		if l.shortBranch {
+			return clipText(s, shortLabelCells, true)
+		}
+		return s
+	}
+	var pieces [][]span
+	if l.showBranch && r.branch != "" {
+		pieces = append(pieces, []span{{short(r.branch), cAccent}})
+	}
+	if r.worktree != "" {
+		pieces = append(pieces, []span{{"[wt:" + short(r.worktree) + "]", cMuted}})
+	}
+	if r.git != nil {
 		for _, st := range []struct {
+			show  bool
 			n     int
 			glyph string
 			color string
 		}{
-			{git.Added, "✚", cGitAdd},
-			{git.Modified, "●", cGitMod},
-			{git.Deleted, "✖", cGitDel},
-			{git.Ahead, "↑", cGitAhead},
-			{git.Behind, "↓", cGitBehind},
+			{l.fileCounts, r.git.Added, "✚", cGitAdd},
+			{l.fileCounts, r.git.Modified, "●", cGitMod},
+			{l.fileCounts, r.git.Deleted, "✖", cGitDel},
+			{l.aheadBehind, r.git.Ahead, "↑", cGitAhead},
+			{l.aheadBehind, r.git.Behind, "↓", cGitBehind},
 		} {
-			if st.n > 0 {
-				gitPart += " " + paint(st.color, fmt.Sprintf("%s%d", st.glyph, st.n))
+			if st.show && st.n > 0 {
+				pieces = append(pieces, []span{{fmt.Sprintf("%s%d", st.glyph, st.n), st.color}})
 			}
 		}
-
-		if badge := prBadge(stdin.PR); badge != "" {
-			gitPart += " " + badge
+		if l.pr {
+			pieces = append(pieces, prBadge(r.pr))
 		}
+	}
+	return joinWords(pieces)
+}
 
-		parts = append(parts, gitPart)
+// modelHead is the model name with its fast and thinking-off markers.
+func (r identityRow) modelHead() []span {
+	head := []span{{r.model, cWhite}}
+	if r.fast {
+		head = append(head, span{"⚡", cWarn})
+	}
+	if r.thinkingOff {
+		head = append(head, span{"∅", cMuted})
+	}
+	return head
+}
+
+func (r identityRow) modelGroup(l identityLayout) group {
+	g := group{r.modelHead()}
+	if l.effort && r.effort != "" {
+		effort := span{r.effort, effortColor(r.effort)}
+		if l.attachEffort {
+			g[0] = append(g[0], span{"·", cMuted}, effort)
+		} else {
+			g = append(g, []span{effort})
+		}
+	}
+	if l.agent && r.agent != "" {
+		last := len(g) - 1
+		g[last] = append(g[last], span{" ", ""}, span{"[" + r.agent + "]", cMuted})
+	}
+	return g
+}
+
+// fitMinimal is the last resort for very narrow rows: the first available
+// identity (title → worktree → directory → branch) beside the model, shrinking
+// the identity first and dropping the model only when neither fits minimally.
+func (r identityRow) fitMinimal(width int) []span {
+	var id span
+	keepTail := true
+	switch {
+	case r.title != "":
+		id, keepTail = span{r.title, cWhite}, false
+	case r.worktree != "":
+		id = span{r.worktree, cMuted}
+	case r.dir != "":
+		id = span{r.dir, cAccent}
+	case r.branch != "":
+		id = span{r.branch, cAccent}
+	}
+	var model []span
+	if r.model != "" {
+		model = r.modelHead()
+	}
+	switch {
+	case id.text == "":
+		return clipSpans(model, width)
+	case model == nil:
+		return []span{{clipText(id.text, width, keepTail), id.color}}
 	}
 
-	// Lines changed
-	var lines []string
-	if n := stdin.Cost.TotalLinesAdded; n > 0 {
-		lines = append(lines, paint(cGitAdd, fmt.Sprintf("+%d", n)))
+	const sepCells = 3 // " │ "
+	idCells, modelCells := cellWidth(id.text), spansWidth(model)
+	minID, minModel := min(idCells, 2), min(modelCells, 2)
+	if minID+sepCells+minModel > width {
+		return []span{{clipText(id.text, width, keepTail), id.color}}
 	}
-	if n := stdin.Cost.TotalLinesRemoved; n > 0 {
-		lines = append(lines, paint(cGitDel, fmt.Sprintf("-%d", n)))
-	}
-	if len(lines) > 0 {
-		parts = append(parts, strings.Join(lines, "/"))
-	}
-
-	return strings.Join(parts, sep())
+	idRoom := min(idCells, max(minID, width-sepCells-modelCells))
+	out := []span{{clipText(id.text, idRoom, keepTail), id.color}, {" │ ", cMuted}}
+	return append(out, clipSpans(model, width-sepCells-idRoom)...)
 }
 
 // prBadge formats the open-PR badge, e.g. "#1234 ⏳" (or "!1234 ⏳" for a
-// GitLab merge request, mirroring Claude Code's own footer). Returns "" when no PR.
-func prBadge(pr *PRInfo) string {
+// GitLab merge request, mirroring Claude Code's own footer). Returns nil when
+// there is no PR.
+func prBadge(pr *PRInfo) []span {
 	if pr == nil || pr.Number <= 0 {
-		return ""
+		return nil
 	}
 	prefix := "#"
 	if pr.Kind == "mr" {
 		prefix = "!"
 	}
-	badge := paint(cMuted, fmt.Sprintf("%s%d", prefix, pr.Number))
+	badge := []span{{fmt.Sprintf("%s%d", prefix, pr.Number), cMuted}}
+	var glyph span
 	switch pr.ReviewState {
 	case "approved":
-		badge += " " + paint(cGitAdd, "✓")
+		glyph = span{"✓", cGitAdd}
 	case "pending":
-		badge += " " + paint(cGitMod, "⏳")
+		glyph = span{"⏳", cGitMod}
 	case "changes_requested":
-		badge += " " + paint(cGitDel, "✗")
+		glyph = span{"✗", cGitDel}
 	case "draft":
-		badge += " " + paint(cMuted, "◌")
+		glyph = span{"◌", cMuted}
+	default:
+		return badge
 	}
-	return badge
+	return append(badge, span{" ", ""}, glyph)
 }
 
-// buildRow2 constructs: {bar} {tokens}/{max} [(↻X%)] │ 5h:X% (Ym) │ 7d:X% (Ym) │ $X.XX │ Xm
-func buildRow2(stdin *StdinData, compact CompactInfo, now time.Time) string {
-	var fiveHour, sevenDay *RateLimitWindow
+// --- Row 2: context and limits ---
+
+// usageRow is row 2's data: Ctx {bar} {tokens}/{max} · {pct}% · compact ~N% │ 5h N% ({reset}) · 7d N% ({reset}) │ Est ${cost} · {duration}
+type usageRow struct {
+	known          bool // used_percentage arrived (false before the first API response)
+	pct            int
+	tokens, size   int
+	color          string
+	compactOn      bool
+	threshold      int
+	alert          bool // context has reached the auto-compact threshold
+	quotas         [2]*quotaWindow
+	cost, duration string
+}
+
+// usageLayout selects which parts of row 2 are shown and how.
+type usageLayout struct {
+	label, bar, pair, pct, estimate bool
+	parenReset, shortAlert          bool
+	reset, window                   [2]bool // indexed like usageRow.quotas: 5h, 7d
+	cost, duration                  bool
+}
+
+// quotaWindow is one rate-limit window normalized for display.
+type quotaWindow struct {
+	label, color string
+	pct          int
+	reset        string // countdown; empty when the reset time is unknown
+}
+
+func newUsageRow(stdin *StdinData, compact CompactInfo, now time.Time) usageRow {
+	cw := stdin.ContextWindow
+	r := usageRow{
+		tokens:    cw.TotalInputTokens,
+		size:      cw.ContextWindowSize,
+		compactOn: compact.Enabled,
+		threshold: compact.ThresholdPct,
+	}
+	if cw.UsedPercentage != nil {
+		r.known = true
+		r.pct = int(*cw.UsedPercentage)
+		r.color = contextColor(r.pct, r.tokens)
+		r.alert = compact.Enabled && r.pct >= compact.ThresholdPct
+	}
 	if rl := stdin.RateLimits; rl != nil {
-		fiveHour, sevenDay = rl.FiveHour, rl.SevenDay
+		r.quotas[0] = newQuotaWindow("5h", fiveHourWindowSecs, rl.FiveHour, now)
+		r.quotas[1] = newQuotaWindow("7d", sevenDayWindowSecs, rl.SevenDay, now)
 	}
-	parts := []string{
-		buildContextSection(stdin.ContextWindow, compact),
-		formatUsageWindow("5h", fiveHourWindowSecs, fiveHour, now),
-		formatUsageWindow("7d", sevenDayWindowSecs, sevenDay, now),
+	if usd := stdin.Cost.TotalCostUSD; usd > 0 {
+		r.cost = FormatCost(usd)
 	}
-	if cost := FormatCost(stdin.Cost.TotalCostUSD); cost != "" {
-		parts = append(parts, paint(cWhite, cost))
+	if ms := stdin.Cost.TotalDurationMs; ms > 0 {
+		r.duration = FormatDuration(ms / 1000)
 	}
-	parts = append(parts, paint(cMuted, FormatDuration(stdin.Cost.TotalDurationMs/1000)))
-	return strings.Join(parts, sep())
+	return r
 }
 
-// buildContextSection builds the context bar + tokens + auto-compact marker.
-// used_percentage is the source of truth for the bar; it and the token count
-// are null/zero together until the first API response.
-func buildContextSection(cw ContextInfo, compact CompactInfo) string {
-	var pct int
-	var out string
-	if cw.UsedPercentage == nil {
-		out = buildProgressBar(0, cOK, compact.Enabled, compact.ThresholdPct) + " " + paint(cMuted, "\u2014")
-	} else {
-		pct = int(*cw.UsedPercentage)
-		color := contextColor(pct, cw.TotalInputTokens)
-		out = buildProgressBar(pct, color, compact.Enabled, compact.ThresholdPct) + " " +
-			paint(color, FormatTokens(cw.TotalInputTokens)) + "/" + paint(cMuted, FormatTokens(cw.ContextWindowSize))
+// newQuotaWindow normalizes a rate-limit window. It returns nil when the
+// window is absent, its percentage is null or outside 0–100, or its supplied
+// reset time has already passed (Claude Code drops such windows itself; older
+// payloads may still carry them). An unusable reset time keeps the percentage
+// without a countdown.
+func newQuotaWindow(label string, windowSecs int, w *RateLimitWindow, now time.Time) *quotaWindow {
+	if w == nil || w.UsedPercentage == nil {
+		return nil
 	}
-
-	if compact.Enabled {
-		if pct >= compact.ThresholdPct {
-			out += " " + paint(cWarn, fmt.Sprintf("(↻%d%%!)", compact.ThresholdPct))
-		} else {
-			out += " " + paint(cMuted, fmt.Sprintf("(↻%d%%)", compact.ThresholdPct))
+	used := *w.UsedPercentage
+	if !(used >= 0 && used <= 100) { // also rejects NaN
+		return nil
+	}
+	pct := int(used)
+	var resetsAt time.Time
+	if w.ResetsAt != nil && *w.ResetsAt > 0 && *w.ResetsAt < maxResetEpoch {
+		sec, frac := math.Modf(*w.ResetsAt)
+		resetsAt = time.Unix(int64(sec), int64(frac*1e9))
+		if !resetsAt.After(now) {
+			return nil
 		}
 	}
-	return out
+	q := &quotaWindow{label: label, pct: pct, color: usageColor(pct, windowSecs, resetsAt, now)}
+	if !resetsAt.IsZero() {
+		q.reset = FormatResetTime(resetsAt, now)
+	}
+	return q
 }
 
-// formatUsageWindow formats a single usage window like "5h:42% (2h)", colored
-// by pace (see usageColor). Absent windows render as a dash.
-func formatUsageWindow(label string, windowSecs int, w *RateLimitWindow, now time.Time) string {
-	if w == nil {
-		return paint(cMuted, label+":\u2014")
+// maxResetEpoch bounds plausible resets_at values (year ~2286) so a garbage
+// value can't overflow the int64 conversion.
+const maxResetEpoch = 1e10
+
+func (r usageRow) fit(width int, wide bool) []span {
+	l := usageLayout{
+		label:      true,
+		bar:        wide,
+		pair:       true,
+		pct:        wide,
+		estimate:   wide,
+		parenReset: wide,
+		reset:      [2]bool{true, true},
+		window:     [2]bool{true, true},
+		cost:       wide,
+		duration:   wide,
+	}
+	build := func() []span { return r.build(l) }
+	row, ok := fitSteps(width, build, []func(){
+		func() { l.duration = false },
+		func() { l.cost = false },
+		func() { l.estimate = false },
+		func() { l.bar = false },
+		func() { l.parenReset = false },
+		func() { l.pct = false },
+		func() { l.reset[1] = false },
+		func() { l.reset[0] = false },
+		func() { l.pair = false },
+		func() { l.shortAlert = true },
+		func() { l.label = false },
+		func() { l.window[1] = false },
+		func() { l.window[0] = false },
+	})
+	if ok {
+		return row
+	}
+	// Only the context group is left: clip it, keeping a crossed threshold's
+	// "!" in the final cell.
+	if r.alert {
+		return append(clipSpans(row[:len(row)-1], width-1), row[len(row)-1])
+	}
+	return clipSpans(row, width)
+}
+
+func (r usageRow) build(l usageLayout) []span {
+	return joinGroups([]group{r.contextGroup(l), r.quotaGroup(l), r.sessionGroup(l)})
+}
+
+func (r usageRow) contextGroup(l usageLayout) group {
+	var head []span
+	if l.label {
+		head = append(head, span{"Ctx ", cMuted})
+	}
+	if !r.known {
+		g := group{append(head, span{"—", cMuted})}
+		if r.compactOn && l.estimate {
+			g = append(g, []span{{fmt.Sprintf("compact ~%d%%", r.threshold), cMuted}})
+		}
+		return g
 	}
 
-	var pct int
-	if w.UsedPercentage != nil {
-		pct = int(*w.UsedPercentage)
+	if l.bar {
+		fill, track := buildProgressBar(r.pct, contextBarWidth, r.color)
+		head = append(head, fill, track, span{" ", ""})
 	}
-	var resetsAt time.Time
-	if w.ResetsAt != nil {
-		resetsAt = time.Unix(int64(*w.ResetsAt), 0)
+	pct := span{fmt.Sprintf("%d%%", r.pct), r.color}
+	g := group{head}
+	if l.pair && r.size > 0 {
+		g[0] = append(g[0], span{FormatTokens(r.tokens), r.color}, span{"/", cMuted}, span{FormatTokens(r.size), cMuted})
+		if l.pct {
+			g = append(g, []span{pct})
+		}
+	} else {
+		g[0] = append(g[0], pct)
 	}
 
-	result := paint(usageColor(pct, windowSecs, resetsAt, now), fmt.Sprintf("%s:%d%%", label, pct))
-	if !resetsAt.IsZero() {
-		result += " " + paint(cMuted, "("+FormatResetTime(resetsAt, now)+")")
+	switch {
+	case r.alert && l.shortAlert:
+		last := len(g) - 1
+		g[last] = append(g[last], span{"!", cWarn})
+	case r.alert:
+		g = append(g, []span{{"compact!", cWarn}})
+	case r.compactOn && l.estimate:
+		g = append(g, []span{{fmt.Sprintf("compact ~%d%%", r.threshold), cMuted}})
 	}
-	return result
+	return g
+}
+
+func (r usageRow) quotaGroup(l usageLayout) group {
+	var g group
+	for i, q := range r.quotas {
+		if q == nil || !l.window[i] {
+			continue
+		}
+		sub := []span{{q.label + " " + fmt.Sprintf("%d%%", q.pct), q.color}}
+		if q.reset != "" && l.reset[i] {
+			reset := q.reset
+			if l.parenReset {
+				reset = "(" + reset + ")"
+			}
+			sub = append(sub, span{" ", ""}, span{reset, cMuted})
+		}
+		g = append(g, sub)
+	}
+	return g
+}
+
+func (r usageRow) sessionGroup(l usageLayout) group {
+	var g group
+	if l.cost && r.cost != "" {
+		g = append(g, []span{{"Est ", cMuted}, {r.cost, cWhite}})
+	}
+	if l.duration && r.duration != "" {
+		g = append(g, []span{{r.duration, cWhite}})
+	}
+	return g
 }

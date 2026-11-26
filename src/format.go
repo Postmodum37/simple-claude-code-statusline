@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // FormatTokens formats a token count with human-readable suffixes.
@@ -81,71 +82,99 @@ func FormatResetTime(resetsAt, now time.Time) string {
 }
 
 // AbbreviatePath abbreviates a directory path for display.
-// If inside a project (projectDir non-empty and cwd starts with it), shows "repoName/relative".
-// Otherwise, uses fish-style abbreviation: intermediate segments shortened to first char
-// (hidden dirs keep dot+first char), last segment kept full.
+// Inside the project (cwd is projectDir or below it), it shows
+// "repoName/relative". Otherwise it uses fish-style abbreviation: the home
+// directory becomes "~" (unless home is "/", which would turn every path into
+// "~/…"), intermediate segments shrink to their first character
+// (hidden dirs keep dot + first character), and the last segment stays full.
+// Containment is by whole path components, so /work/app2 is not inside /work/app.
 func AbbreviatePath(cwd, projectDir, home string) string {
-	// If inside a git project, show repo-relative path
-	if projectDir != "" && strings.HasPrefix(cwd, projectDir) {
-		repoName := filepath.Base(projectDir)
-		if cwd == projectDir {
-			return repoName
+	if cwd == "" {
+		return ""
+	}
+	if rel, ok := pathWithin(cwd, projectDir); ok {
+		name := filepath.Base(filepath.Clean(projectDir))
+		switch {
+		case rel == "":
+			return name
+		case name == "/":
+			return "/" + rel
 		}
-		relative := cwd[len(projectDir)+1:]
-		return repoName + "/" + relative
+		return name + "/" + rel
 	}
 
-	// Replace home prefix with ~
 	display := cwd
-	if home != "" && strings.HasPrefix(cwd, home) {
-		display = "~" + cwd[len(home):]
+	if rel, ok := pathWithin(cwd, home); ok && filepath.Clean(home) != "/" {
+		display = "~"
+		if rel != "" {
+			display += "/" + rel
+		}
 	}
 
-	// Split into parts
-	parts := strings.Split(display, "/")
-
-	// Filter out empty parts but track if path starts with /
 	var segments []string
-	startsWithSlash := strings.HasPrefix(display, "/")
-	for _, p := range parts {
+	for _, p := range strings.Split(display, "/") {
 		if p != "" {
 			segments = append(segments, p)
 		}
 	}
+	startsWithSlash := strings.HasPrefix(display, "/")
 
-	// Short path (2 or fewer segments): show as-is
-	// For absolute paths: /tmp has segments ["tmp"] → 1 segment
-	// For ~/foo: segments ["~", "foo"] → 2 segments
+	// Short paths (two parts or fewer, counting a leading "/") show as-is:
+	// "/tmp" and "~/foo" stay whole.
 	totalParts := len(segments)
 	if startsWithSlash {
-		totalParts++ // count the leading / as a "part"
+		totalParts++
 	}
 	if totalParts <= 2 {
 		return display
 	}
 
-	// Abbreviate all but the last segment
-	var abbreviated strings.Builder
-	if startsWithSlash && (len(segments) == 0 || segments[0] != "~") {
-		abbreviated.WriteString("/")
+	var b strings.Builder
+	if startsWithSlash {
+		b.WriteString("/")
 	}
-	for i := 0; i < len(segments)-1; i++ {
-		seg := segments[i]
-		if seg == "~" {
-			abbreviated.WriteString("~")
-		} else if strings.HasPrefix(seg, ".") {
-			// Hidden dir: dot + first char
-			if len(seg) >= 2 {
-				abbreviated.WriteString(seg[:2])
-			} else {
-				abbreviated.WriteString(seg)
-			}
-		} else {
-			abbreviated.WriteString(seg[:1])
-		}
-		abbreviated.WriteString("/")
+	for _, seg := range segments[:len(segments)-1] {
+		b.WriteString(abbreviateSegment(seg))
+		b.WriteString("/")
 	}
-	// Add full last segment
-	abbreviated.WriteString(segments[len(segments)-1])
-	return abbreviated.String()
+	b.WriteString(segments[len(segments)-1])
+	return b.String()
+}
+
+// pathWithin reports whether path is base or below it, comparing whole path
+// components, and returns the remainder relative to base ("" when equal).
+func pathWithin(path, base string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
+	path, base = filepath.Clean(path), filepath.Clean(base)
+	if path == base {
+		return "", true
+	}
+	prefix := base
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	if strings.HasPrefix(path, prefix) {
+		return path[len(prefix):], true
+	}
+	return "", false
+}
+
+// abbreviateSegment keeps the first character of a path segment (whole runes,
+// never a partial UTF-8 sequence); hidden directories keep the dot too.
+func abbreviateSegment(seg string) string {
+	if seg == "~" {
+		return seg
+	}
+	n := 1
+	if strings.HasPrefix(seg, ".") {
+		n = 2
+	}
+	end := 0
+	for i := 0; i < n && end < len(seg); i++ {
+		_, size := utf8.DecodeRuneInString(seg[end:])
+		end += size
+	}
+	return seg[:end]
 }

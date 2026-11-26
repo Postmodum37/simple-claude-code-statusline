@@ -249,6 +249,14 @@ func TestGetGitStatusRepo(t *testing.T) {
 		t.Fatalf("GetGitStatus = %+v, want %+v", got, want)
 	}
 
+	// Branch names come back in full; the renderer shortens them to fit.
+	long := "feature/statusline-uplift-with-a-long-name"
+	git("checkout", "-q", "-b", long)
+	if got := GetGitStatus(repo, t.TempDir()); got == nil || got.Branch != long {
+		t.Errorf("GetGitStatus branch = %+v, want full %q", got, long)
+	}
+	git("checkout", "-q", "main")
+
 	// Second call within the TTL is served from cache even though the tree changed.
 	write("another.txt", "x\n")
 	if got := GetGitStatus(repo, cacheDir); got == nil || *got != want {
@@ -262,23 +270,5 @@ func TestGetGitStatusRepo(t *testing.T) {
 	}
 	if got := GetGitStatus(repo, t.TempDir()); got == nil || *got != (GitStatus{Branch: "main"}) {
 		t.Errorf("GetGitStatus with failing status = %+v, want branch only", got)
-	}
-}
-
-func TestTruncateBranch(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"main", "main"},
-		{"short-branch", "short-branch"},
-		{"exactly-twenty-chars", "exactly-twenty-chars"},
-		{"this-is-a-very-long-branch-name", "this-is-a-very-long\u2026"},
-	}
-	for _, tt := range tests {
-		got := truncateBranch(tt.input, 20)
-		if got != tt.want {
-			t.Errorf("truncateBranch(%q, 20) = %q, want %q", tt.input, got, tt.want)
-		}
 	}
 }
