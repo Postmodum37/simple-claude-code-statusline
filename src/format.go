@@ -141,6 +141,71 @@ func AbbreviatePath(cwd, projectDir, home string) string {
 	return b.String()
 }
 
+// AbbreviatePathForWorktree abbreviates cwd like AbbreviatePath, but collapses
+// linked worktree segments (".worktrees/<wt>" or ".claude/worktrees/<wt>") so
+// the worktree name is not printed twice beside the Git worktree indicator.
+// Subdirectories inside the worktree are preserved relative to the repo name.
+func AbbreviatePathForWorktree(cwd, projectDir, home, worktree string) string {
+	if worktree != "" {
+		// If projectDir itself is inside a worktree folder (e.g. --worktree
+		// sessions where projectDir is "<repo>/.claude/worktrees/<wt>"),
+		// normalize projectDir back to the parent repo root.
+		if root, ok := stripWorktreeSuffix(projectDir, worktree); ok {
+			projectDir = root
+		}
+		if rel, ok := pathWithin(cwd, projectDir); ok {
+			if stripped, ok := stripWorktreePrefix(rel, worktree); ok {
+				name := filepath.Base(filepath.Clean(projectDir))
+				switch {
+				case stripped == "":
+					return name
+				case name == "/":
+					return "/" + stripped
+				}
+				return name + "/" + stripped
+			}
+		}
+	}
+	return AbbreviatePath(cwd, projectDir, home)
+}
+
+// stripWorktreeSuffix strips a trailing "/.worktrees/<wt>" or
+// "/.claude/worktrees/<wt>" from path and returns the parent repo directory.
+func stripWorktreeSuffix(path, worktree string) (string, bool) {
+	if path == "" || worktree == "" {
+		return "", false
+	}
+	clean := filepath.Clean(path)
+	for _, marker := range []string{"/.claude/worktrees/" + worktree, "/.worktrees/" + worktree} {
+		if strings.HasSuffix(clean, marker) {
+			root := strings.TrimSuffix(clean, marker)
+			if root == "" {
+				root = "/"
+			}
+			return root, true
+		}
+	}
+	return "", false
+}
+
+// stripWorktreePrefix strips a leading ".worktrees/<wt>" or
+// ".claude/worktrees/<wt>" from a project-relative path, keeping any inner
+// subdirectory path intact.
+func stripWorktreePrefix(rel, worktree string) (string, bool) {
+	if rel == "" || worktree == "" {
+		return "", false
+	}
+	for _, prefix := range []string{".claude/worktrees/" + worktree, ".worktrees/" + worktree} {
+		if rel == prefix {
+			return "", true
+		}
+		if strings.HasPrefix(rel, prefix+"/") {
+			return strings.TrimPrefix(rel, prefix+"/"), true
+		}
+	}
+	return "", false
+}
+
 // pathWithin reports whether path is base or below it, comparing whole path
 // components, and returns the remainder relative to base ("" when equal).
 func pathWithin(path, base string) (string, bool) {

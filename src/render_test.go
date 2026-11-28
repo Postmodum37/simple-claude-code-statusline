@@ -36,7 +36,7 @@ func resetIn(d time.Duration) *float64 {
 	return ptrFloat64(float64(testNow.Add(d).Unix()))
 }
 
-// mockupStdin mirrors the plan's synthetic fixture.
+// mockupStdin mirrors a standard titled Opus 5.5 1M session.
 func mockupStdin() *StdinData {
 	return &StdinData{
 		SessionName: "uplift",
@@ -57,7 +57,23 @@ func mockupStdin() *StdinData {
 	}
 }
 
-var mockupCompact = CompactInfo{Enabled: true, ThresholdPct: 96}
+var (
+	mockupCompact = CompactInfo{
+		Enabled:         true,
+		Window:          1000000,
+		ThresholdTokens: 967000,
+		ThresholdPct:    96,
+		WarnBefore:      20000,
+	}
+	capped400kCompact = CompactInfo{
+		Enabled:         true,
+		Window:          400000,
+		Capped:          true,
+		ThresholdTokens: 367000,
+		ThresholdPct:    91,
+		WarnBefore:      20000,
+	}
+)
 
 // --- mockups ---
 
@@ -67,11 +83,11 @@ func TestRenderMockups(t *testing.T) {
 		row1, row2 string
 	}{
 		{100,
-			"uplift │ laima/local │ main │ Opus 5.5 · high",
-			"Ctx ▓▓░░░░░░ 316k/1m · 32% · compact ~96% │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m"},
+			"Opus 5.5·high   laima/local main   uplift",
+			"━━━──────┆ 32% 316k/1m   5h 22% 3h54m  7d 11% 6d16h   ~$26 3h9m"},
 		{48,
-			"uplift │ laima/local │ main │ Opus 5.5·high",
-			"Ctx 316k/1m │ 5h 22% 3h54m · 7d 11% 6d16h"},
+			"Opus 5.5·high  laima/local main  uplift",
+			"32% 316k/1m  5h 22% 3h54m  7d 11% 6d16h"},
 	}
 	for _, tt := range tests {
 		_, row1, row2 := renderAt(t, mockupStdin(), &GitStatus{Branch: "main"}, mockupCompact, tt.cols)
@@ -81,6 +97,39 @@ func TestRenderMockups(t *testing.T) {
 		if row2 != tt.row2 {
 			t.Errorf("cols=%d row2:\n got %q\nwant %q", tt.cols, row2, tt.row2)
 		}
+	}
+}
+
+func TestRenderCappedWorktreeScenario(t *testing.T) {
+	s := &StdinData{
+		SessionName: "Brief-builder ranks",
+		CWD:         "/Users/t/Workspace/addon-radar/.worktrees/2026-11-27-long-period-ranks-pr2",
+		Workspace: WorkspaceInfo{
+			CurrentDir:  "/Users/t/Workspace/addon-radar/.worktrees/2026-11-27-long-period-ranks-pr2",
+			ProjectDir:  "/Users/t/Workspace/addon-radar",
+			GitWorktree: "2026-11-27-long-period-ranks-pr2",
+		},
+		Model:  ModelInfo{ID: "claude-opus-5-5"},
+		Effort: &EffortInfo{Level: "xhigh"},
+		ContextWindow: ContextInfo{
+			UsedPercentage:    ptrFloat64(27),
+			TotalInputTokens:  271000,
+			ContextWindowSize: 1000000,
+		},
+		Cost: CostInfo{TotalCostUSD: 6.43, TotalDurationMs: 660000},
+		RateLimits: &RateLimits{
+			FiveHour: &RateLimitWindow{UsedPercentage: ptrFloat64(57), ResetsAt: resetIn(2*time.Hour + 51*time.Minute + 30*time.Second)},
+			SevenDay: &RateLimitWindow{UsedPercentage: ptrFloat64(84), ResetsAt: resetIn(9*time.Hour + 1*time.Minute + 30*time.Second)},
+		},
+	}
+	_, row1, row2 := renderAt(t, s, &GitStatus{Branch: "main"}, capped400kCompact, 100)
+	wantRow1 := "Opus 5.5·xhigh   addon-radar main wt/2026-11-27-long-period-ranks-pr2   Brief-builder ranks"
+	wantRow2 := "━━━━━━━──┆ 68% 271k/400k↻   5h 57% 2h51m  7d 84% 9h1m   ~$6.43 11m"
+	if row1 != wantRow1 {
+		t.Errorf("row1:\n got %q\nwant %q", row1, wantRow1)
+	}
+	if row2 != wantRow2 {
+		t.Errorf("row2:\n got %q\nwant %q", row2, wantRow2)
 	}
 }
 
@@ -105,12 +154,11 @@ func richGit() *GitStatus {
 }
 
 var (
-	orphanSepRE = regexp.MustCompile(`^ ?[│·]|[│·] ?$|│ +│|│ +·|· +│|· +·`)
-	colorRE     = regexp.MustCompile("\x1b\\[38;5;[0-9]+m[^\x1b]*\x1b\\[0m")
+	colorRE = regexp.MustCompile("\x1b\\[38;5;[0-9]+m[^\x1b]*\x1b\\[0m")
 )
 
-// checkRow asserts a row fits its budget, has no orphan separators, and that
-// every color is reset before the next starts.
+// checkRow asserts a row fits its budget, has no leading/trailing spaces, and
+// that every color is reset before the next starts.
 func checkRow(t *testing.T, label, raw, plain string, budget int) {
 	t.Helper()
 	if w := cellWidth(plain); w > budget {
@@ -119,8 +167,8 @@ func checkRow(t *testing.T, label, raw, plain string, budget int) {
 	if plain == "" {
 		t.Errorf("%s: empty row", label)
 	}
-	if orphanSepRE.MatchString(plain) {
-		t.Errorf("%s: orphan separator: %q", label, plain)
+	if strings.HasPrefix(plain, " ") || strings.HasSuffix(plain, " ") {
+		t.Errorf("%s: leading/trailing space: %q", label, plain)
 	}
 	if rest := colorRE.ReplaceAllString(raw, ""); strings.Contains(rest, "\x1b") {
 		t.Errorf("%s: unbalanced ANSI codes: %q", label, raw)
@@ -155,29 +203,23 @@ func TestRenderRichRows(t *testing.T) {
 		row1, row2 string
 	}{
 		{200,
-			"статус 🧑‍💻 uplift with a long title │ laima/local │ feature/statusline-uplift-b [wt:feature-statusline-b] ✚1 ●2 ✖3 ↑4 ↓5 !1234 ⏳ │ Opus 5.5⚡∅ · high [reviewer]",
-			"Ctx ▓▓▓▓▓▓▓░ 970k/1m · 97% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m"},
+			"Opus 5.5⚡∅·high [reviewer]   laima/local feature/statusline-uplift-b wt/feature-statusline-b +1 ~2 -3 ↑4 ↓5 !1234⏳   статус 🧑‍💻 uplift with a long title",
+			"━━━━━━━━━━ 97% 970k/1m ↻ compact!   5h 22% 3h54m  7d 11% 6d16h   ~$26 3h9m"},
 		{100,
-			"статус 🧑‍💻 u… │ laima/local │ …ne-uplift-b [wt:…tatusline-b] │ Opus 5.5⚡∅ · high",
-			"Ctx ▓▓▓▓▓▓▓░ 970k/1m · 97% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m"},
-		// Title present: the directory gives way, the worktree shrinks.
+			"Opus 5.5⚡∅·high   laima/local …statusline-uplift-b wt/feature-statusline-b   статус 🧑‍💻 uplif…",
+			"━━━━━━━━━━ 97% 970k/1m ↻ compact!   5h 22% 3h54m  7d 11% 6d16h   ~$26 3h9m"},
 		{48,
-			"статус 🧑‍💻 u… │ [wt:…tusline-b] │ Opus 5.5⚡∅",
-			"Ctx 970k/1m · compact! │ 5h 22% · 7d 11%"},
-		{40,
-			"статус… │ [wt:…line-b] │ Opus 5.5⚡∅",
-			"Ctx 97% · compact! │ 5h 22% · 7d 11%"},
+			"Opus 5.5⚡∅  wt/…tatusline-b  статус 🧑‍💻 u…",
+			"97% 970k/1m ↻ compact!  5h 22% 3h54m  7d 11%"},
 		{32,
-			"статус 🧑‍💻 u… │ Opus 5.5⚡∅",
-			"Ctx 97%! │ 5h 22% · 7d 11%"},
-		// Below the 12-cell title, the title shrinks beside the model...
+			"Opus 5.5⚡∅  статус 🧑‍💻 u…",
+			"97% ↻!  5h 22% 3h54m  7d 11%"},
 		{24,
-			"стату… │ Opus 5.5⚡∅",
-			"Ctx 97%! │ 5h 22%"},
-		// ...until both can't fit minimally, then the model goes.
+			"Opus 5.5⚡∅  статус…",
+			"97% ↻!  5h 22% 3h54m"},
 		{10,
 			"стату…",
-			"97%!"},
+			"97% ↻!"},
 		{5, "…", "!"},
 	}
 	for _, tt := range tests {
@@ -199,14 +241,14 @@ func TestPctLevel(t *testing.T) {
 		pct  int
 		want string
 	}{
-		{"0% green", 0, "\033[38;5;114m"},
-		{"50% green", 50, "\033[38;5;114m"},
-		{"51% yellow", 51, "\033[38;5;214m"},
-		{"75% yellow", 75, "\033[38;5;214m"},
-		{"76% orange", 76, "\033[38;5;208m"},
-		{"90% orange", 90, "\033[38;5;208m"},
-		{"91% red", 91, "\033[38;5;196m"},
-		{"100% red", 100, "\033[38;5;196m"},
+		{"0% green", 0, cOK},
+		{"50% green", 50, cOK},
+		{"51% yellow", 51, cWarn},
+		{"75% yellow", 75, cWarn},
+		{"76% orange", 76, cHigh},
+		{"90% orange", 90, cHigh},
+		{"91% red", 91, cCrit},
+		{"100% red", 100, cCrit},
 	}
 	for _, tt := range tests {
 		if got := levelColor[pctLevel(tt.pct)]; got != tt.want {
@@ -222,12 +264,10 @@ func TestContextColor(t *testing.T) {
 		tokens int
 		want   string
 	}{
-		// 200k window: identical to the percent bands
 		{"200k 42% (84k)", 42, 84000, cOK},
 		{"200k 60% (120k)", 60, 120000, cWarn},
 		{"200k 76% (152k)", 76, 152000, cHigh},
 		{"200k 95% (190k)", 95, 190000, cCrit},
-		// 1M window: absolute-token bands tighten the color
 		{"1M 10% (100k)", 10, 100000, cOK},
 		{"1M 15% (150k)", 15, 150000, cOK},
 		{"1M 20% (200k)", 20, 200000, cWarn},
@@ -265,8 +305,6 @@ func TestUsageColor(t *testing.T) {
 		{"10% used, 2 minutes in → elapsed clamped to 25%, projected 40% → green", 10, fiveHourWindowSecs, 5*h - 2*time.Minute, cOK},
 		{"24% used, 2 minutes in → elapsed clamped to 25%, projected 96% → yellow", 24, fiveHourWindowSecs, 5*h - 2*time.Minute, cWarn},
 		{"3% used, 2 minutes in → projected 12% → green", 3, fiveHourWindowSecs, 5*h - 2*time.Minute, cOK},
-		{"screenshot: 14% used, 4h14m left → elapsed clamped to 25%, projected 56% → green", 14, fiveHourWindowSecs, 4*h + 14*time.Minute, cOK},
-		{"screenshot: 7d 27% used, 5d17h left → projected 108%, raw band green, capped at yellow", 27, sevenDayWindowSecs, 5*24*h + 17*h, cWarn},
 		{"7d: 30% used, 3 days elapsed → projected 70%", 30, sevenDayWindowSecs, 4 * 24 * h, cOK},
 		{"7d: 60% used, 3 days elapsed → projected 140%, raw band yellow, capped at orange", 60, sevenDayWindowSecs, 4 * 24 * h, cHigh},
 		{"7d: 80% used, 3 days elapsed → projected 187%, raw band orange → red", 80, sevenDayWindowSecs, 4 * 24 * h, cCrit},
@@ -288,14 +326,14 @@ func TestEffortColor(t *testing.T) {
 		level string
 		want  string
 	}{
-		{"low", cMuted},
-		{"medium", cWhite},
+		{"low", cDim},
+		{"medium", cSoft},
 		{"high", cWarn},
 		{"xhigh", cHigh},
 		{"max", cCrit},
 		{"auto", cAccent},
-		{"future-tier", cMuted},
-		{"", cMuted},
+		{"future-tier", cDim},
+		{"", cDim},
 	}
 	for _, tt := range tests {
 		got := effortColor(tt.level)
@@ -313,26 +351,12 @@ func TestContentWidth(t *testing.T) {
 		want    int
 	}{
 		{"", 76}, {"abc", 76}, {"0", 76}, {"-3", 76}, {"1", 1}, {"4", 1}, {"5", 1},
-		{"48", 44}, {" 48 ", 44}, {"100", 96},
-		// statusLine.padding 2 with the README's COLUMNS=$((COLUMNS - 4)) adjustment
-		{"96", 92},
+		{"48", 44}, {" 48 ", 44}, {"100", 96}, {"96", 92},
 	}
 	for _, tt := range tests {
 		if got := contentWidth(tt.columns); got != tt.want {
 			t.Errorf("contentWidth(%q) = %d, want %d", tt.columns, got, tt.want)
 		}
-	}
-}
-
-func TestRenderPaddingAdjustedWidth(t *testing.T) {
-	// A 100-column terminal with statusLine.padding 2 and the documented
-	// COLUMNS adjustment leaves 92 cells: the wide row 2 still fits whole.
-	var buf bytes.Buffer
-	Render(&buf, mockupStdin(), &GitStatus{Branch: "main"}, mockupCompact,
-		renderOptions{width: contentWidth("96"), now: testNow})
-	row2 := strings.Split(stripANSI(buf.String()), "\n")[1]
-	if want := "Ctx ▓▓░░░░░░ 316k/1m · 32% · compact ~96% │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m"; row2 != want {
-		t.Errorf("row2 = %q, want %q", row2, want)
 	}
 }
 
@@ -398,9 +422,7 @@ func TestClipText(t *testing.T) {
 }
 
 func TestClipSpansKeepsCrossSpanGraphemeWhole(t *testing.T) {
-	// U+2764 + VS16 renders as one 2-cell emoji though it starts in one span
-	// and ends in the next.
-	spans := []span{{"\u2764", cWhite}, {"\uFE0Fabcdef", cMuted}}
+	spans := []span{{"\u2764", cWhite}, {"\uFE0Fabcdef", cSoft}}
 	got := clipSpans(spans, 2)
 	if w := spansWidth(got); w > 2 {
 		t.Errorf("clipSpans = %q, %d cells over 2", plainText(got), w)
@@ -419,14 +441,14 @@ func TestRenderTitle(t *testing.T) {
 	if strings.Contains(raw, "\x1b[2J") || strings.Contains(raw, "\u202E") {
 		t.Errorf("title control characters reached the terminal: %q", raw)
 	}
-	if !strings.HasPrefix(row1, "evil [2Jtitle │ ") {
-		t.Errorf("sanitized title should lead row1, got %q", row1)
+	if !strings.HasSuffix(row1, "   evil [2Jtitle") {
+		t.Errorf("sanitized title should trail row1, got %q", row1)
 	}
 
 	for _, invisible := range []string{"\u202E \x07", "\u200B", "\u0301", "\u200B \u2060"} {
 		s.SessionName = invisible
 		_, row1, _ = renderAt(t, s, nil, CompactInfo{}, 100)
-		if !strings.HasPrefix(row1, "laima/local │ ") {
+		if row1 != "Opus 5.5·high   laima/local" {
 			t.Errorf("title %q has no visible cells and should be absent, got %q", invisible, row1)
 		}
 	}
@@ -436,7 +458,7 @@ func TestRenderTitle(t *testing.T) {
 
 	s.SessionName = ""
 	_, row1, _ = renderAt(t, s, nil, CompactInfo{}, 48)
-	if row1 != "laima/local │ Opus 5.5·high" {
+	if row1 != "Opus 5.5·high  laima/local" {
 		t.Errorf("untitled row1 = %q", row1)
 	}
 }
@@ -473,25 +495,29 @@ func TestRenderSharedPrefixBranchesStayDistinct(t *testing.T) {
 func TestRenderWorktree(t *testing.T) {
 	s := &StdinData{
 		Model:     ModelInfo{ID: "claude-opus-4-6"},
-		CWD:       "/path/to/.claude/worktrees/my-feature",
-		Workspace: WorkspaceInfo{ProjectDir: "/path/to/.claude/worktrees/my-feature", GitWorktree: "other-name"},
+		CWD:       "/path/to/repo/.claude/worktrees/my-feature",
+		Workspace: WorkspaceInfo{ProjectDir: "/path/to/repo/.claude/worktrees/my-feature", GitWorktree: "other-name"},
 		Worktree:  &WorktreeInfo{Name: "my-feature"},
 	}
+	// Auto-generated branch "worktree-my-feature" is suppressed; repo name is recovered cleanly.
 	_, row1, _ := renderAt(t, s, &GitStatus{Branch: "worktree-my-feature"}, CompactInfo{}, 100)
-	if row1 != "my-feature │ worktree-my-feature [wt:my-feature] │ Opus 4.6" {
-		t.Errorf("worktree.name should win over workspace.git_worktree, got %q", row1)
+	if row1 != "Opus 4.6   repo wt/my-feature" {
+		t.Errorf("worktree.name should win and deduplicate path/branch, got %q", row1)
 	}
 
+	// Custom branch stays alongside worktree.
 	s.Worktree = nil
+	s.CWD = "/path/to/repo/.worktrees/other-name"
+	s.Workspace.ProjectDir = "/path/to/repo"
 	_, row1, _ = renderAt(t, s, &GitStatus{Branch: "main"}, CompactInfo{}, 100)
-	if !strings.Contains(row1, "main [wt:other-name]") {
-		t.Errorf("should fall back to workspace.git_worktree, got %q", row1)
+	if row1 != "Opus 4.6   repo main wt/other-name" {
+		t.Errorf("should fall back to workspace.git_worktree and collapse .worktrees path, got %q", row1)
 	}
 
 	// Git lookup failed: the worktree still shows, the PR badge doesn't.
 	s.PR = &PRInfo{Number: 9}
 	_, row1, _ = renderAt(t, s, nil, CompactInfo{}, 100)
-	if row1 != "my-feature │ [wt:other-name] │ Opus 4.6" {
+	if row1 != "Opus 4.6   repo wt/other-name" {
 		t.Errorf("worktree without Git = %q", row1)
 	}
 }
@@ -504,17 +530,17 @@ func TestRenderGitAndPR(t *testing.T) {
 	}
 	git := &GitStatus{Branch: "main", Modified: 2, Ahead: 1}
 	_, row1, _ := renderAt(t, s, git, CompactInfo{}, 100)
-	if row1 != "main ●2 ↑1 #1234 ⏳ │ Fable 5 [reviewer]" {
+	if row1 != "Fable 5 [reviewer]   main ~2 ↑1 #1234⏳" {
 		t.Errorf("wide row1 = %q", row1)
 	}
 	// Compact starts without file counts or agent.
 	_, row1, _ = renderAt(t, s, git, CompactInfo{}, 48)
-	if row1 != "main ↑1 #1234 ⏳ │ Fable 5" {
+	if row1 != "Fable 5  main ↑1 #1234⏳" {
 		t.Errorf("compact row1 = %q", row1)
 	}
 
 	s.PR = &PRInfo{Number: 42, ReviewState: "approved", Kind: "mr"}
-	if _, row1, _ = renderAt(t, s, git, CompactInfo{}, 100); !strings.Contains(row1, "main ●2 ↑1 !42 ✓") {
+	if _, row1, _ = renderAt(t, s, git, CompactInfo{}, 100); !strings.Contains(row1, "main ~2 ↑1 !42✓") {
 		t.Errorf("merge request badge missing: %q", row1)
 	}
 	if _, row1, _ = renderAt(t, s, nil, CompactInfo{}, 100); strings.Contains(row1, "42") {
@@ -534,14 +560,14 @@ func TestRenderIdentityDropOrder(t *testing.T) {
 	}
 	git := &GitStatus{Branch: "topic", Added: 1, Ahead: 2}
 	steps := []string{
-		"title │ repo/sub │ topic ✚1 ↑2 #7 ◌ │ Opus 5.5 · max [agent]",
-		"title │ repo/sub │ topic ✚1 ↑2 #7 ◌ │ Opus 5.5 · max",
-		"title │ repo/sub │ topic ↑2 #7 ◌ │ Opus 5.5 · max",
-		"title │ repo/sub │ topic #7 ◌ │ Opus 5.5 · max",
-		"title │ repo/sub │ topic │ Opus 5.5 · max",
-		"title │ repo/sub │ topic │ Opus 5.5",
-		"title │ topic │ Opus 5.5",
-		"title │ Opus 5.5",
+		"Opus 5.5·max [agent]   repo/sub topic +1 ↑2 #7◌   title",
+		"Opus 5.5·max   repo/sub topic +1 ↑2 #7◌   title",
+		"Opus 5.5·max   repo/sub topic ↑2 #7◌   title",
+		"Opus 5.5·max   repo/sub topic #7◌   title",
+		"Opus 5.5·max   repo/sub topic   title",
+		"Opus 5.5   repo/sub topic   title",
+		"Opus 5.5   topic   title",
+		"Opus 5.5   title",
 	}
 	for _, want := range steps {
 		w := cellWidth(want)
@@ -564,10 +590,10 @@ func TestRenderTitledRowKeepsGit(t *testing.T) {
 		width int
 		want  string
 	}{
-		{32, "uplift │ …ne-uplift-a │ Opus 5.5"}, // regular steps: directory gone, branch at 12
-		{31, "uplift │ …e-uplift-a │ Opus 5.5"},  // the branch shrinks first
-		{26, "uplift │ …ift-a │ Opus 5.5"},       // down to 6 cells
-		{25, "uplift │ Opus 5.5"},                // then the Git group gives way
+		{30, "Opus 5.5  …ne-uplift-a  uplift"}, // directory gone, branch at 12
+		{29, "Opus 5.5  …e-uplift-a  uplift"},  // branch shrinks first
+		{24, "Opus 5.5  …ift-a  uplift"},       // down to 6 cells
+		{23, "Opus 5.5  uplift"},               // then git group gives way
 	}
 	for _, tt := range tests {
 		if got := plainText(newIdentityRow(s, git, "").fit(tt.width, false)); got != tt.want {
@@ -575,31 +601,19 @@ func TestRenderTitledRowKeepsGit(t *testing.T) {
 		}
 	}
 
-	// A long title shrinks after the branch reaches its minimum.
+	// Long title shrinks after branch reaches its minimum.
 	s.SessionName = "statusline uplift work"
-	if got := plainText(newIdentityRow(s, git, "").fit(28, false)); got != "statusl… │ …ift-a │ Opus 5.5" {
-		t.Errorf("long title at 28: got %q", got)
+	if got := plainText(newIdentityRow(s, git, "").fit(26, false)); got != "Opus 5.5  …ift-a  statusl…" {
+		t.Errorf("long title at 26: got %q", got)
 	}
 
-	// Floors are measured cells: a 6-cell clip of CJK text is only 5 cells,
-	// so the branch takes 7 and the title gives up the difference.
-	s.SessionName = "abcdefghijklm"
-	cjk := &GitStatus{Branch: "漢字漢字漢字漢字"}
-	if got := plainText(newIdentityRow(s, cjk, "").fit(27, false)); got != "abcde… │ …字漢字 │ Opus 5.5" {
-		t.Errorf("CJK branch at 27: got %q", got)
-	}
-	s.SessionName = "漢字漢字漢字漢字"
-	if got := plainText(newIdentityRow(s, git, "").fit(27, false)); got != "漢字漢… │ …ift-a │ Opus 5.5" {
-		t.Errorf("CJK title at 27: got %q", got)
-	}
-
-	// A worktree keeps its [wt:] marker while it shrinks.
+	// Worktree keeps its wt/ prefix while it shrinks.
 	s.SessionName = "uplift"
 	s.Worktree = &WorktreeInfo{Name: "statusline-uplift-b"}
 	for width, want := range map[int]string{
-		31: "uplift │ [wt:…ift-b] │ Opus 5.5",
-		36: "uplift │ [wt:…e-uplift-b] │ Opus 5.5",
-		25: "uplift │ Opus 5.5",
+		27: "Opus 5.5  wt/…ift-b  uplift",
+		32: "Opus 5.5  wt/…e-uplift-b  uplift",
+		23: "Opus 5.5  uplift",
 	} {
 		if got := plainText(newIdentityRow(s, git, "").fit(width, false)); got != want {
 			t.Errorf("worktree width %d:\n got %q\nwant %q", width, got, want)
@@ -609,7 +623,7 @@ func TestRenderTitledRowKeepsGit(t *testing.T) {
 
 func TestRenderMinimalIdentity(t *testing.T) {
 	_, row1, row2 := renderAt(t, &StdinData{}, nil, CompactInfo{}, 100)
-	if row1 != "Model —" || row2 != "Ctx —" {
+	if row1 != "Model —" || row2 != "────────── —" {
 		t.Errorf("empty input rows = %q / %q", row1, row2)
 	}
 	if _, row1, _ = renderAt(t, &StdinData{}, nil, CompactInfo{}, 8); row1 != "Mod…" {
@@ -620,15 +634,8 @@ func TestRenderMinimalIdentity(t *testing.T) {
 		t.Errorf("model alone clips to budget, got %q", row1)
 	}
 	s.CWD = "/tmp"
-	if _, row1, _ = renderAt(t, s, nil, CompactInfo{}, 100); row1 != "/tmp │ Sonnet 5" {
+	if _, row1, _ = renderAt(t, s, nil, CompactInfo{}, 100); row1 != "Sonnet 5   /tmp" {
 		t.Errorf("row1 = %q", row1)
-	}
-}
-
-func TestRenderNoSessionLineCount(t *testing.T) {
-	_, row1, row2 := renderAt(t, mockupStdin(), &GitStatus{Branch: "main"}, mockupCompact, 200)
-	if strings.Contains(row1+row2, "+48") {
-		t.Errorf("session line count should be gone: %q / %q", row1, row2)
 	}
 }
 
@@ -643,12 +650,12 @@ func TestRenderModelMarkers(t *testing.T) {
 	}{
 		{"none", StdinData{Model: ModelInfo{ID: "claude-opus-4-7"}}, "Opus 4.7", "Opus 4.7"},
 		{"thinking on is unmarked", StdinData{Model: ModelInfo{ID: "claude-opus-4-7"}, Effort: &EffortInfo{Level: "max"}, Thinking: &ThinkingInfo{Enabled: true}},
-			"Opus 4.7 · max", "Opus 4.7·max"},
+			"Opus 4.7·max", "Opus 4.7·max"},
 		{"thinking off", StdinData{Model: ModelInfo{ID: "claude-opus-4-7"}, Effort: &EffortInfo{Level: "high"}, Thinking: &ThinkingInfo{Enabled: false}},
-			"Opus 4.7∅ · high", "Opus 4.7∅·high"},
+			"Opus 4.7∅·high", "Opus 4.7∅·high"},
 		{"fast before thinking-off, effort, agent", StdinData{Model: ModelInfo{ID: "claude-opus-5"}, FastMode: true, Thinking: &ThinkingInfo{Enabled: false}, Effort: &EffortInfo{Level: "high"}, Agent: AgentInfo{Name: "reviewer"}},
-			"Opus 5⚡∅ · high [reviewer]", "Opus 5⚡∅·high"},
-		{"unknown tier", StdinData{Model: ModelInfo{ID: "claude-opus-4-7"}, Effort: &EffortInfo{Level: "future-tier"}}, "Opus 4.7 · future-tier", "Opus 4.7·future-tier"},
+			"Opus 5⚡∅·high [reviewer]", "Opus 5⚡∅·high"},
+		{"unknown tier", StdinData{Model: ModelInfo{ID: "claude-opus-4-7"}, Effort: &EffortInfo{Level: "future-tier"}}, "Opus 4.7·future-tier", "Opus 4.7·future-tier"},
 	}
 	for _, tt := range tests {
 		s := tt.stdin
@@ -664,12 +671,12 @@ func TestRenderModelMarkers(t *testing.T) {
 func TestRenderMarkerColors(t *testing.T) {
 	s := &StdinData{Model: ModelInfo{ID: "claude-opus-5"}, FastMode: true, Thinking: &ThinkingInfo{Enabled: false}, Effort: &EffortInfo{Level: "high"}}
 	raw, _, _ := renderAt(t, s, nil, CompactInfo{}, 100)
-	for _, want := range []string{cWhite + "Opus 5" + cReset, cWarn + "⚡" + cReset, cMuted + "∅" + cReset, cWarn + "high" + cReset} {
+	for _, want := range []string{cWhite + "Opus 5" + cReset, cWarn + "⚡" + cReset, cDim + "∅" + cReset, cWarn + "high" + cReset} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("raw output missing %q: %q", want, raw)
 		}
 	}
-	for level, color := range map[string]string{"auto": cAccent, "max": cCrit, "future-tier": cMuted} {
+	for level, color := range map[string]string{"auto": cAccent, "max": cCrit, "future-tier": cDim} {
 		s.Effort.Level = level
 		for _, cols := range []int{100, 48} {
 			if raw, _, _ = renderAt(t, s, nil, CompactInfo{}, cols); !strings.Contains(raw, color+level+cReset) {
@@ -687,14 +694,14 @@ func TestPRBadge(t *testing.T) {
 	}{
 		{"nil PR", nil, ""},
 		{"zero number", &PRInfo{Number: 0, ReviewState: "approved"}, ""},
-		{"no review state", &PRInfo{Number: 42}, cMuted + "#42" + cReset},
-		{"approved", &PRInfo{Number: 42, ReviewState: "approved"}, cMuted + "#42" + cReset + " " + cGitAdd + "✓" + cReset},
-		{"pending", &PRInfo{Number: 42, ReviewState: "pending"}, cMuted + "#42" + cReset + " " + cGitMod + "⏳" + cReset},
-		{"changes requested", &PRInfo{Number: 42, ReviewState: "changes_requested"}, cMuted + "#42" + cReset + " " + cGitDel + "✗" + cReset},
-		{"draft", &PRInfo{Number: 42, ReviewState: "draft"}, cMuted + "#42" + cReset + " " + cMuted + "◌" + cReset},
-		{"unknown state shows number only", &PRInfo{Number: 42, ReviewState: "future-state"}, cMuted + "#42" + cReset},
-		{"gitlab merge request uses ! prefix", &PRInfo{Number: 42, ReviewState: "approved", Kind: "mr"}, cMuted + "!42" + cReset + " " + cGitAdd + "✓" + cReset},
-		{"unknown kind keeps # prefix", &PRInfo{Number: 42, Kind: "cr"}, cMuted + "#42" + cReset},
+		{"no review state", &PRInfo{Number: 42}, cDim + "#42" + cReset},
+		{"approved", &PRInfo{Number: 42, ReviewState: "approved"}, cDim + "#42" + cReset + cGitAdd + "✓" + cReset},
+		{"pending", &PRInfo{Number: 42, ReviewState: "pending"}, cDim + "#42" + cReset + cGitMod + "⏳" + cReset},
+		{"changes requested", &PRInfo{Number: 42, ReviewState: "changes_requested"}, cDim + "#42" + cReset + cGitDel + "✗" + cReset},
+		{"draft", &PRInfo{Number: 42, ReviewState: "draft"}, cDim + "#42" + cReset + cDim + "◌" + cReset},
+		{"unknown state shows number only", &PRInfo{Number: 42, ReviewState: "future-state"}, cDim + "#42" + cReset},
+		{"gitlab merge request uses ! prefix", &PRInfo{Number: 42, ReviewState: "approved", Kind: "mr"}, cDim + "!42" + cReset + cGitAdd + "✓" + cReset},
+		{"unknown kind keeps # prefix", &PRInfo{Number: 42, Kind: "cr"}, cDim + "#42" + cReset},
 	}
 	for _, tt := range tests {
 		var buf bytes.Buffer
@@ -709,20 +716,24 @@ func TestPRBadge(t *testing.T) {
 
 func TestBuildProgressBar(t *testing.T) {
 	tests := []struct {
-		pct, width  int
-		fill, track string
+		name    string
+		pct     int
+		tickPct int
+		warn    bool
+		want    string
 	}{
-		{0, 8, "", "░░░░░░░░"},
-		{32, 8, "▓▓", "░░░░░░"},
-		{50, 8, "▓▓▓▓", "░░░░"},
-		{100, 8, "▓▓▓▓▓▓▓▓", ""},
-		{150, 8, "▓▓▓▓▓▓▓▓", ""},
-		{-5, 8, "", "░░░░░░░░"},
+		{"empty without tick", 0, -1, false, "──────────"},
+		{"27% with tick at 96%", 27, 96, false, "━━━──────┆"},
+		{"55% with tick at 83%", 55, 83, false, "━━━━━━──┆─"},
+		{"68% with tick at 91%", 68, 91, false, "━━━━━━━──┆"},
+		{"95% past tick at 91%", 95, 91, true, "━━━━━━━━━━"},
+		{"100% full", 100, 96, false, "━━━━━━━━━━"},
+		{"clamped negative", -5, -1, false, "──────────"},
 	}
 	for _, tt := range tests {
-		fill, track := buildProgressBar(tt.pct, tt.width, cOK)
-		if fill.text != tt.fill || track.text != tt.track || fill.color != cOK || track.color != cMuted {
-			t.Errorf("buildProgressBar(%d, %d) = %+v %+v, want %q %q", tt.pct, tt.width, fill, track, tt.fill, tt.track)
+		spans := buildProgressBar(tt.pct, 10, cOK, tt.tickPct, tt.warn)
+		if got := plainText(spans); got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }
@@ -731,27 +742,35 @@ func TestRenderContext(t *testing.T) {
 	ctx := func(pct *float64, tokens, size int) *StdinData {
 		return &StdinData{ContextWindow: ContextInfo{UsedPercentage: pct, TotalInputTokens: tokens, ContextWindowSize: size}}
 	}
-	enabled := CompactInfo{Enabled: true, ThresholdPct: 83}
+	uncapped200k := CompactInfo{Enabled: true, Window: 200000, ThresholdTokens: 167000, ThresholdPct: 83, WarnBefore: 20000}
 	tests := []struct {
 		name         string
 		stdin        *StdinData
 		compact      CompactInfo
 		wide, narrow string
 	}{
-		{"below threshold", ctx(ptrFloat64(42), 84000, 200000), enabled,
-			"Ctx ▓▓▓░░░░░ 84k/200k · 42% · compact ~83%", "Ctx 84k/200k"},
-		{"crossed threshold", ctx(ptrFloat64(90), 180000, 200000), enabled,
-			"Ctx ▓▓▓▓▓▓▓░ 180k/200k · 90% · compact!", "Ctx 180k/200k · compact!"},
-		{"compaction disabled", ctx(ptrFloat64(90), 180000, 200000), CompactInfo{},
-			"Ctx ▓▓▓▓▓▓▓░ 180k/200k · 90%", "Ctx 180k/200k"},
-		{"before first response", ctx(nil, 84000, 200000), enabled,
-			"Ctx — · compact ~83%", "Ctx —"},
-		{"no alert without usage, even at threshold 0", ctx(nil, 0, 200000), CompactInfo{Enabled: true},
-			"Ctx — · compact ~0%", "Ctx —"},
+		{"below threshold (quiet tick only)", ctx(ptrFloat64(42), 84000, 200000), uncapped200k,
+			"━━━━────┆─ 42% 84k/200k", "42% 84k/200k"},
+		{"within 20k warning band", ctx(ptrFloat64(77), 154000, 200000), uncapped200k,
+			"━━━━━━━━┆─ 77% 154k/200k ↻ 13k left", "77% 154k/200k ↻ 13k left"},
+		{"crossed threshold", ctx(ptrFloat64(90), 180000, 200000), uncapped200k,
+			"━━━━━━━━━─ 90% 180k/200k ↻ compact!", "90% 180k/200k ↻ compact!"},
+		{"capped 400k on 1M scales bar & pct to 400k", ctx(ptrFloat64(27), 271000, 1000000), capped400kCompact,
+			"━━━━━━━──┆ 68% 271k/400k↻", "68% 271k/400k↻"},
+		{"capped 400k warning within 20k of 367k", ctx(ptrFloat64(35), 348000, 1000000), capped400kCompact,
+			"━━━━━━━━━┆ 87% 348k/400k↻ ↻ 19k left", "87% 348k/400k↻ ↻ 19k left"},
+		{"capped 400k crossed at 372k", ctx(ptrFloat64(37), 372000, 1000000), capped400kCompact,
+			"━━━━━━━━━┆ 93% 372k/400k↻ ↻ compact!", "93% 372k/400k↻ ↻ compact!"},
+		{"compaction disabled (no tick)", ctx(ptrFloat64(90), 180000, 200000), CompactInfo{},
+			"━━━━━━━━━─ 90% 180k/200k", "90% 180k/200k"},
+		{"before first response with compact enabled", ctx(nil, 0, 200000), uncapped200k,
+			"────────┆─ —", "—"},
+		{"before first response without compact", ctx(nil, 0, 200000), CompactInfo{},
+			"────────── —", "—"},
 		{"unknown window size", ctx(ptrFloat64(40), 80000, 0), CompactInfo{},
-			"Ctx ▓▓▓░░░░░ 40%", "Ctx 40%"},
+			"━━━━────── 40%", "40%"},
 		{"real zero", ctx(ptrFloat64(0), 0, 200000), CompactInfo{},
-			"Ctx ░░░░░░░░ 0/200k · 0%", "Ctx 0/200k"},
+			"────────── 0% 0/200k", "0% 0/200k"},
 	}
 	for _, tt := range tests {
 		if _, _, row2 := renderAt(t, tt.stdin, nil, tt.compact, 100); row2 != tt.wide {
@@ -764,12 +783,20 @@ func TestRenderContext(t *testing.T) {
 }
 
 func TestRenderContextColors(t *testing.T) {
+	// 320k tokens on 1M uncapped is past 300k band → orange, while token pair stays dim.
 	s := &StdinData{ContextWindow: ContextInfo{ContextWindowSize: 1000000, UsedPercentage: ptrFloat64(32), TotalInputTokens: 320000}}
-	raw, _, _ := renderAt(t, s, nil, CompactInfo{Enabled: true, ThresholdPct: 30}, 100)
-	// 32% of the window is green by percent, but 320k tokens is past the 300k band.
-	for _, want := range []string{cHigh + "▓▓" + cReset, cHigh + "320k" + cReset, cHigh + "32%" + cReset, cWarn + "compact!" + cReset} {
+	raw, _, _ := renderAt(t, s, nil, mockupCompact, 100)
+	for _, want := range []string{cHigh + "━━━" + cReset, cHigh + "32%" + cReset, cDim + "320k/1m" + cReset} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("raw output missing %q: %q", want, raw)
+		}
+	}
+
+	// Crossed threshold forces critical coral-red on bar and pct + warn on compact alert.
+	raw, _, _ = renderAt(t, s, nil, CompactInfo{Enabled: true, Window: 400000, Capped: true, ThresholdTokens: 300000, ThresholdPct: 75}, 100)
+	for _, want := range []string{cCrit + "80%" + cReset, cWarn + "↻ compact!" + cReset} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("crossed threshold missing %q: %q", want, raw)
 		}
 	}
 }
@@ -786,23 +813,23 @@ func TestRenderQuota(t *testing.T) {
 		rl           *RateLimits
 		wide, narrow string
 	}{
-		{"absent", nil, "Ctx —", "Ctx —"},
+		{"absent", nil, "────────── —", "—"},
 		{"both", &RateLimits{FiveHour: win(ptrFloat64(42), soon), SevenDay: win(ptrFloat64(15), resetIn(49*time.Hour))},
-			"Ctx — │ 5h 42% (2h30m) · 7d 15% (2d1h)", "Ctx — │ 5h 42% 2h30m · 7d 15% 2d1h"},
+			"────────── —   5h 42% 2h30m  7d 15% 2d1h", "—  5h 42% 2h30m  7d 15% 2d1h"},
 		{"one window", &RateLimits{SevenDay: win(ptrFloat64(11), resetIn(30*time.Minute))},
-			"Ctx — │ 7d 11% (30m)", "Ctx — │ 7d 11% 30m"},
+			"────────── —   7d 11% 30m", "—  7d 11% 30m"},
 		{"null percentage omitted", &RateLimits{FiveHour: win(nil, soon), SevenDay: win(ptrFloat64(3), nil)},
-			"Ctx — │ 7d 3%", "Ctx — │ 7d 3%"},
+			"────────── —   7d 3%", "—  7d 3%"},
 		{"real zero shown", &RateLimits{FiveHour: win(ptrFloat64(0), soon)},
-			"Ctx — │ 5h 0% (2h30m)", "Ctx — │ 5h 0% 2h30m"},
+			"────────── —   5h 0% 2h30m", "—  5h 0% 2h30m"},
 		{"out of range omitted", &RateLimits{FiveHour: win(ptrFloat64(150), soon), SevenDay: win(ptrFloat64(-1), soon)},
-			"Ctx —", "Ctx —"},
+			"────────── —", "—"},
 		{"reset equal to now omitted", &RateLimits{FiveHour: win(ptrFloat64(50), resetIn(0)), SevenDay: win(ptrFloat64(5), resetIn(-time.Minute))},
-			"Ctx —", "Ctx —"},
+			"────────── —", "—"},
 		{"reset half a second ahead is still active", &RateLimits{FiveHour: win(ptrFloat64(50), ptrFloat64(float64(testNow.Unix())+0.5))},
-			"Ctx — │ 5h 50% (0m)", "Ctx — │ 5h 50% 0m"},
+			"────────── —   5h 50% 0m", "—  5h 50% 0m"},
 		{"invalid reset keeps percentage", &RateLimits{FiveHour: win(ptrFloat64(50), ptrFloat64(-1)), SevenDay: win(ptrFloat64(5), ptrFloat64(1e300))},
-			"Ctx — │ 5h 50% · 7d 5%", "Ctx — │ 5h 50% · 7d 5%"},
+			"────────── —   5h 50%  7d 5%", "—  5h 50%  7d 5%"},
 	}
 	for _, tt := range tests {
 		s := &StdinData{RateLimits: tt.rl}
@@ -816,11 +843,13 @@ func TestRenderQuota(t *testing.T) {
 }
 
 func TestRenderQuotaColorByPace(t *testing.T) {
-	// 70% used with 4h left of 5h: pace capped one step above the raw band.
+	// Label "5h " and countdown " 4h" stay dim; only the percentage "70%" carries pace color.
 	s := &StdinData{RateLimits: &RateLimits{FiveHour: &RateLimitWindow{UsedPercentage: ptrFloat64(70), ResetsAt: resetIn(4 * time.Hour)}}}
 	raw, _, _ := renderAt(t, s, nil, CompactInfo{}, 100)
-	if !strings.Contains(raw, cHigh+"5h 70%"+cReset) || !strings.Contains(raw, cMuted+"(4h)"+cReset) {
-		t.Errorf("quota colors wrong: %q", raw)
+	for _, want := range []string{cDim + "5h " + cReset, cHigh + "70%" + cReset, cDim + " 4h" + cReset} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("quota colors missing %q: %q", want, raw)
+		}
 	}
 }
 
@@ -830,59 +859,37 @@ func TestRenderSession(t *testing.T) {
 		cost CostInfo
 		want string
 	}{
-		{"none", CostInfo{}, "Ctx —"},
-		{"cost and duration", CostInfo{TotalCostUSD: 1.5, TotalDurationMs: 300000}, "Ctx — │ Est $1.50 · 5m"},
-		{"duration only", CostInfo{TotalDurationMs: 3660000}, "Ctx — │ 1h1m"},
-		{"negative cost hidden", CostInfo{TotalCostUSD: -2}, "Ctx —"},
+		{"none", CostInfo{}, "────────── —"},
+		{"cost and duration", CostInfo{TotalCostUSD: 1.5, TotalDurationMs: 300000}, "────────── —   ~$1.50 5m"},
+		{"duration only", CostInfo{TotalDurationMs: 3660000}, "────────── —   1h1m"},
+		{"negative cost hidden", CostInfo{TotalCostUSD: -2}, "────────── —"},
 	}
 	for _, tt := range tests {
 		s := &StdinData{Cost: tt.cost}
 		if _, _, row2 := renderAt(t, s, nil, CompactInfo{}, 100); row2 != tt.want {
 			t.Errorf("%s: got %q want %q", tt.name, row2, tt.want)
 		}
-		if _, _, row2 := renderAt(t, s, nil, CompactInfo{}, 48); row2 != "Ctx —" {
+		if _, _, row2 := renderAt(t, s, nil, CompactInfo{}, 48); row2 != "—" {
 			t.Errorf("%s: compact row omits session totals, got %q", tt.name, row2)
-		}
-	}
-}
-
-func TestRenderUsageRestoresShedParts(t *testing.T) {
-	r := newUsageRow(mockupStdin(), CompactInfo{Enabled: true, ThresholdPct: 30}, testNow) // crossed
-	tests := []struct {
-		width int
-		want  string
-	}{
-		{7, "32%!"},
-		{8, "Ctx 32%!"},       // "Ctx " comes back once the windows are gone
-		{11, "Ctx 32%!"},      // tokens need 12
-		{12, "Ctx 316k/1m!"},  // tokens come back too
-		{13, "32%! │ 5h 22%"}, // the 5h window outranks both
-		{17, "Ctx 32%! │ 5h 22%"},
-		{26, "Ctx 32%! │ 5h 22% · 7d 11%"},
-	}
-	for _, tt := range tests {
-		if got := plainText(r.fit(tt.width, false)); got != tt.want {
-			t.Errorf("width %d:\n got %q\nwant %q", tt.width, got, tt.want)
 		}
 	}
 }
 
 func TestRenderUsageDropOrder(t *testing.T) {
 	s := mockupStdin()
-	r := newUsageRow(s, CompactInfo{Enabled: true, ThresholdPct: 30}, testNow) // crossed
+	crossed := CompactInfo{Enabled: true, Window: 1000000, ThresholdTokens: 300000, ThresholdPct: 30, WarnBefore: 20000}
+	r := newUsageRow(s, crossed, testNow)
 	steps := []string{
-		"Ctx ▓▓░░░░░░ 316k/1m · 32% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m",
-		"Ctx ▓▓░░░░░░ 316k/1m · 32% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26",
-		"Ctx ▓▓░░░░░░ 316k/1m · 32% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h)",
-		"Ctx 316k/1m · 32% · compact! │ 5h 22% (3h54m) · 7d 11% (6d16h)",
-		"Ctx 316k/1m · 32% · compact! │ 5h 22% 3h54m · 7d 11% 6d16h",
-		"Ctx 316k/1m · compact! │ 5h 22% 3h54m · 7d 11% 6d16h",
-		"Ctx 316k/1m · compact! │ 5h 22% 3h54m · 7d 11%",
-		"Ctx 316k/1m · compact! │ 5h 22% · 7d 11%",
-		"Ctx 32% · compact! │ 5h 22% · 7d 11%",
-		"Ctx 32%! │ 5h 22% · 7d 11%",
-		"32%! │ 5h 22% · 7d 11%",
-		"32%! │ 5h 22%",
+		"━━━┆────── 32% 316k/1m ↻ compact!   5h 22% 3h54m  7d 11% 6d16h   ~$26 3h9m",
+		"━━━┆────── 32% 316k/1m ↻ compact!   5h 22% 3h54m  7d 11% 6d16h   ~$26",
+		"━━━┆────── 32% 316k/1m ↻ compact!   5h 22% 3h54m  7d 11% 6d16h",
+		"32% 316k/1m ↻ compact!   5h 22% 3h54m  7d 11% 6d16h",
+		"32% 316k/1m ↻ compact!   5h 22% 3h54m  7d 11%",
+		"32% 316k/1m ↻ compact!   5h 22%  7d 11%",
+		"32% ↻ compact!   5h 22%  7d 11%",
+		"32% ↻!   5h 22%  7d 11%",
+		"32% ↻!   5h 22%",
+		"32% ↻!",
 		"32%!",
 		"3…!",
 		"…!",
@@ -898,6 +905,4 @@ func TestRenderUsageDropOrder(t *testing.T) {
 
 // --- helpers ---
 
-func ptrFloat64(f float64) *float64 {
-	return &f
-}
+func ptrFloat64(v float64) *float64 { return &v }

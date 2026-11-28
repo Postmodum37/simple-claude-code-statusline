@@ -4,53 +4,50 @@
 
 A minimal, hackable two-line statusline for Claude Code that tells parallel sessions apart and fits narrow panes.
 
-![Two-line statusline: session title, repo directory, git branch, Opus 5.5 with xhigh effort; context bar on a 1M window with token count, percent and compaction estimate, 5h/7d rate limits with reset times, estimated cost and duration](screenshot.png)
+![Two-line statusline: Opus 5.5 with xhigh effort anchored left, shop/api on main, uplift session title; thin context rail scaled to a 400k auto-compact cap at 68% (271k/400k↻), pace-colored 5h/7d rate limits, estimated cost and duration](screenshot.png)
 
 ## Features
 
-**Line 1 (identity):** Session title │ Directory │ Git branch [wt:name] + status + PR badge │ Model [⚡fast] [∅ thinking off] · effort [agent]
-**Line 2 (headroom):** Ctx bar tokens/max · percent · compaction estimate │ 5h quota · 7d quota │ Est cost · duration
+**Line 1 (identity):** Model [⚡fast] [∅ thinking off]·effort [agent]   Directory Branch wt/name +added ~mod -del ↑ahead ↓behind #PR✓   Session title
+**Line 2 (headroom):** Thin rail (`━─┆`) percent tokens/window[↻] [↻ left / ↻ compact!]   5h quota reset  7d quota reset   ~cost duration
 
 ```text
-uplift │ shop/api │ main │ Opus 5.5 · high
-Ctx ▓▓░░░░░░ 316k/1m · 32% · compact ~96% │ 5h 22% (3h54m) · 7d 11% (6d16h) │ Est $26 · 3h9m
+Opus 5.5·xhigh   addon-radar main wt/…long-period-ranks-pr2   Brief-builder ranks
+━━━━━━━──┆ 68% 271k/400k↻   5h 57% 2h51m  7d 84% 9h1m   ~$6.43 11m
 ```
 
-The same session in a 48-column pane keeps both quota windows:
+The same session in a 48-column pane keeps both quota windows with reset times:
 
 ```text
-uplift │ shop/api │ main │ Opus 5.5·high
-Ctx 316k/1m │ 5h 22% 3h54m · 7d 11% 6d16h
+Opus 5.5·xhigh  addon-radar wt/…ranks-pr2
+68% 271k/400k↻  5h 57% 2h51m  7d 84% 9h1m
 ```
 
-- Session title first (`--name`, `/rename`, or the title Claude Code generates), so panes in the same repo are distinguishable
+- Model and effort anchored at column 0 for muscle memory, with calm whitespace grouping instead of `│` dividers
+- 3-tier Tokyo Night luminance hierarchy: crisp primary values, soft secondary text, and dim chrome so severity colors stand out
+- Deduplicated linked worktree display: collapses `.worktrees/<name>` / `.claude/worktrees/<name>` from the directory path and suppresses auto-generated `worktree-<name>` branch names, showing `wt/<name>` once
 - Fits the width Claude Code reports: wide and compact layouts, then a fixed drop order (see [Width and priority](#width-and-priority))
-- Tokyo Night color scheme; every label stays readable with colors stripped
-- Context usage with a color-coded bar, token count, and percent
-- Rate limit tracking with time until reset; a window Claude Code doesn't send is simply left out
-- Git branch with added/modified/deleted counts and ahead/behind tracking
-- Open PR badge with review state (`#1234 ⏳`, or `!1234` for GitLab merge requests) when Claude Code detects a PR for the current branch
-- Git worktree support with `[wt:name]` indicator
-- Reasoning effort level (`· high`), fast-mode marker (`⚡`), and a thinking-off marker (`∅`) shown only when you turn extended thinking off
-- Agent name display when using `--agent` flag
-- Estimated session cost (`Est $1.50`): Claude Code's client-side estimate, not billing data
-- Compaction estimate (`compact ~96%`) at the threshold Claude Code should compact at, honoring `autoCompactEnabled`/`autoCompactWindow` in `settings.json` and the `CLAUDE_CODE_AUTO_COMPACT_WINDOW`/`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`/`DISABLE_AUTO_COMPACT` env vars; `compact!` once usage reaches it
+- Thin-rail context gauge (`━─`) with a quiet `┆` auto-compact threshold tick; when auto-compact caps a 1M model (e.g. `modelSettings.<model>.autoCompactWindow: 400000`), the rail and percentage scale to the active cap (`271k/400k↻`) instead of wasting 60% of the bar on unreachable space
+- Actionable compaction alerts only: hides static threshold text during healthy sessions, surfaces `↻ Xk left` within 20k tokens of triggering, and `↻ compact!` once reached (honoring `autoCompactEnabled`, `modelSettings.<model>.autoCompactWindow`, top-level `autoCompactWindow`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `DISABLE_AUTO_COMPACT`, and cached server/experiment windows)
+- Rate limit tracking with pace-based colors on percentages only (labels and countdowns stay dim); a window Claude Code doesn't send is simply left out
+- Git branch with lightweight file counts (`+N ~M -D`), ahead/behind tracking (`↑N ↓M`), and tight open-PR badges (`#1234✓` / `!1234✓` for GitLab MRs)
+- Reasoning effort level (`·high`), fast-mode marker (`⚡`), thinking-off marker (`∅` only when disabled), and `[agent]` badge when using `--agent`
+- Estimated session cost (`~$1.50`) and dim wall-clock duration
 - Untrusted text (titles, branch and directory names) is sanitized: control and bidi characters can't reach your terminal, and wide CJK or emoji text is measured and clipped by display cells
-- Cross-platform (macOS and Linux)
-- Cross-compiled Go binaries — zero runtime dependencies
+- Cross-platform (macOS and Linux), cross-compiled Go binaries — zero runtime dependencies
 
 ### Context Usage Colors
 
-The bar, token count, and percent are colored by the **worse** of two signals: how full the window is, and how many tokens are in it. Model quality degrades with absolute context length regardless of window size (practitioners put the safe zone around 100–150k tokens; the Claude Code team describes context rot setting in around 300–400k), so on a 1M window the color turns before the bar looks full.
+The rail and percentage are colored by the **worse** of two signals: how full the active window is (capped to `autoCompactWindow` when configured), and how many tokens are in it. Model quality degrades with absolute context length regardless of window size (practitioners put the safe zone around 100–150k tokens; the Claude Code team describes context rot setting in around 300–400k), so on an uncapped 1M window the color turns before the rail looks full. Crossing the auto-compact threshold always turns the rail and percentage critical coral-red.
 
-| % of window | Absolute tokens | Color | Meaning |
-|-------------|-----------------|-------|---------|
+| % of active window | Absolute tokens | Color | Meaning |
+|--------------------|-----------------|-------|---------|
 | 0-50% | ≤150k | Green | Plenty of headroom |
 | 51-75% | ≤300k | Yellow | Getting long — consider `/clear` when switching tasks |
 | 76-90% | ≤400k | Orange | Quality likely degrading; `/compact` or `/clear` |
-| 91%+ | >400k | Red | Expect degraded recall / near the limit |
+| 91%+ | >400k | Coral Red | Expect degraded recall / near or past the limit |
 
-On a 200k window the absolute bands never change the color (150k is 75%), so the result is exactly the percent bands. The `compact ~83%` estimate is independent of color: it shows where Claude Code should mechanically compact, computed the way Claude Code does (window − 20k output reserve − 13k buffer, so 83% on 200k and 96% on 1M). It is an estimate because server-side overrides aren't visible to the plugin. Once usage reaches it, the row shows a yellow `compact!` instead; with auto-compact disabled, neither appears.
+On a 200k window the absolute bands never change the color (150k is 75%), so the result is exactly the percent bands. When auto-compact is enabled, a dim `┆` tick marks where Claude Code should mechanically compact (window − 20k output reserve − 13k buffer: e.g. 167k on 200k, 367k on a 400k cap, 967k on uncapped 1M). Within 20k tokens of that trigger the row shows a yellow `↻ Xk left`, switching to `↻ compact!` once reached; with auto-compact disabled, neither the tick nor alerts appear.
 
 ### Rate Limit Colors
 
@@ -69,8 +66,8 @@ Three guards keep pace honest. Elapsed time is clamped to at least 25% of the wi
 
 Claude Code passes the terminal width as `COLUMNS` (v2.1.153+). The plugin keeps 4 columns free for Claude Code and fits each row to the rest on its own, so a long branch never pushes the quota windows off row 2. Without `COLUMNS` it assumes 80 columns. At 72 content cells or more, rows start in the wide form above; below that, in the compact form. When a row still doesn't fit, parts are dropped in this order:
 
-- **Row 1:** agent name, Git file counts, ahead/behind, PR badge; then the title and branch/worktree shorten to 12 cells and the directory to 14 (titles keep their beginning, paths and branches their distinguishing end, so `…uplift-a` and `…uplift-b` stay apart); then the branch when a worktree name is shown, the effort, and the directory when a title or Git identity remains. A titled row then keeps title │ branch (or worktree) │ model, shrinking the branch and then the title down to 6 cells, before the Git group goes. Below that, the first of title → worktree → directory → branch is shown beside the model.
-- **Row 2:** duration, cost, the compaction estimate, the bar; then reset times lose their parentheses and the percent goes when tokens are shown; then the 7d and 5h reset times; then tokens become `Ctx 32%`; then `compact!` shortens to `!`, `Ctx ` goes, and the 7d and 5h windows go. A crossed threshold's `!` keeps the last cell. Once row 2 fits, anything shed on the way comes back, most important first, wherever it still fits, so an 8-cell pane shows `Ctx 97%!` rather than `97%!`.
+- **Row 1:** agent name, Git file counts, ahead/behind, PR badge; then the branch/worktree shortens to 20 cells, directory to 14, session title to 16, branch/worktree to 12, and title to 12 (paths and branches keep their distinguishing end, titles keep their beginning); then the branch when a worktree name is shown, the effort, and the directory when a title or Git identity remains. A titled row then keeps `model  git  title`, shrinking the Git label and then the title down to 6 cells, before the Git group goes. Below that, the anchored model sits beside the first of title → worktree → directory → branch.
+- **Row 2:** duration, cost, the thin rail bar, long pre-compact warning text (`↻ 19k left` → `↻19k`); then the 7d and 5h reset times; then the token pair (`271k/400k↻` → keeps `68%`), pre-compact warning, and long `↻ compact!` (`→ ↻!`); then the 7d and 5h windows, and `↻!` → `!`. A crossed threshold's `!` keeps the last cell. Once row 2 fits, shed parts come back, most important first, wherever they still fit.
 
 Anything still too wide is clipped with `…`, never mid-character.
 
@@ -90,7 +87,7 @@ With the manual install, prefix `~/.claude/bin/statusline` the same way.
 
 ### Git Features
 
-![Feature branch with added, modified and ahead counts plus an approved PR badge; yellow context bar at 262k tokens](screenshot-git.png)
+![Feature branch with linked worktree, added/modified/ahead counts, and approved PR badge; thin yellow context rail at 55% of 200k](screenshot-git.png)
 
 Git status comes from the project directory Claude Code was launched in (`workspace.project_dir`), so it reflects that repository even after you `cd` elsewhere.
 
@@ -101,7 +98,7 @@ Git status comes from the project directory Claude Code was launched in (`worksp
 
 ### Model Display
 
-![Untitled Sonnet 5 session with the thinking-off marker and medium effort, 8k of 200k context used](screenshot-sonnet.png)
+![Untitled Sonnet 5 session with thinking-off marker and medium effort, thin green context rail at 4% (8k/200k)](screenshot-sonnet.png)
 
 Shows abbreviated model names: Opus 5.5, Fable 5.1, Mythos 5.1, Sonnet 5, Haiku 4.5, etc., including Bedrock (`us.anthropic.claude-opus-4-6-v1:0`) and Vertex (`claude-opus-4-5@20251101`) model IDs. A yellow `⚡` follows the name while fast mode is on, and a muted `∅` while extended thinking is off.
 

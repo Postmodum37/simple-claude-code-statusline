@@ -72,11 +72,11 @@ func cleanLabel(text string) string {
 // isolates that can reorder surrounding terminal text.
 func isBidiControl(r rune) bool {
 	switch {
-	case r == '؜', r == '‎', r == '‏':
+	case r == '\u061C', r == '\u200E', r == '\u200F':
 		return true
-	case r >= '‪' && r <= '‮':
+	case r >= '\u202A' && r <= '\u202E':
 		return true
-	case r >= '⁦' && r <= '⁩':
+	case r >= '\u2066' && r <= '\u2069':
 		return true
 	}
 	return false
@@ -107,7 +107,7 @@ func graphemes(text string) []grapheme {
 
 // clipText shortens text to at most width cells on grapheme boundaries,
 // marking the cut with "…" (no space beside it). keepTail keeps the end
-// (paths, branches) instead of the beginning (titles).
+// (paths, branches, worktrees) instead of the beginning (titles).
 func clipText(text string, width int, keepTail bool) string {
 	if cellWidth(text) <= width {
 		return text
@@ -153,7 +153,7 @@ func joinGraphemes(gs []grapheme) string {
 }
 
 // clipSpans keeps the beginning of a colored row within width cells, ending
-// in a muted "…" when anything was cut. Graphemes are found in the joined
+// in a dim "…" when anything was cut. Graphemes are found in the joined
 // text, so a cluster spanning two spans is kept or cut whole.
 func clipSpans(spans []span, width int) []span {
 	if spansWidth(spans) <= width {
@@ -176,7 +176,7 @@ func clipSpans(spans []span, width int) []span {
 		out = append(out, s)
 		keep -= len(s.text)
 	}
-	return append(out, span{"…", cMuted})
+	return append(out, span{"…", cDim})
 }
 
 func plainText(spans []span) string {
@@ -191,50 +191,25 @@ func spansWidth(spans []span) int {
 	return cellWidth(plainText(spans))
 }
 
-// group is one " │ "-separated section of a row; its non-empty subgroups are
-// joined with " · ".
-type group [][]span
-
-// joinGroups flattens the populated groups of a row with their separators, so
-// a missing value never leaves an orphan separator.
-func joinGroups(groups []group) []span {
+// joinSpans joins non-empty span slices with sep, so absent sections never
+// leave leading, trailing, or doubled separators.
+func joinSpans(parts [][]span, sep span) []span {
 	var out []span
-	for _, g := range groups {
-		var subs [][]span
-		for _, sub := range g {
-			if len(sub) > 0 {
-				subs = append(subs, sub)
-			}
-		}
-		if len(subs) == 0 {
-			continue
-		}
-		if len(out) > 0 {
-			out = append(out, span{" │ ", cMuted})
-		}
-		for i, sub := range subs {
-			if i > 0 {
-				out = append(out, span{" · ", cMuted})
-			}
-			out = append(out, sub...)
-		}
-	}
-	return out
-}
-
-// joinWords joins pieces with plain spaces.
-func joinWords(pieces [][]span) []span {
-	var out []span
-	for _, p := range pieces {
+	for _, p := range parts {
 		if len(p) == 0 {
 			continue
 		}
-		if len(out) > 0 {
-			out = append(out, span{" ", ""})
+		if len(out) > 0 && sep.text != "" {
+			out = append(out, sep)
 		}
 		out = append(out, p...)
 	}
 	return out
+}
+
+// joinWords joins non-empty span slices with a single plain space.
+func joinWords(pieces [][]span) []span {
+	return joinSpans(pieces, span{" ", ""})
 }
 
 // shed is one degradation step: it sets a layout flag to the value that

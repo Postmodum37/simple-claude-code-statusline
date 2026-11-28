@@ -149,3 +149,58 @@ func TestAbbreviatePath(t *testing.T) {
 		}
 	}
 }
+
+func TestAbbreviatePathForWorktree(t *testing.T) {
+	tests := []struct {
+		name                           string
+		cwd, projectDir, home, wt      string
+		want                           string
+	}{
+		{
+			"linked worktree under .worktrees collapses to repo name",
+			"/Users/t/Workspace/addon-radar/.worktrees/2026-11-27-long-period-ranks-pr2",
+			"/Users/t/Workspace/addon-radar",
+			"/Users/t",
+			"2026-11-27-long-period-ranks-pr2",
+			"addon-radar",
+		},
+		{
+			"subdirectory inside .worktrees preserves relative subdir",
+			"/Users/t/Workspace/addon-radar/.worktrees/feat-a/src/api",
+			"/Users/t/Workspace/addon-radar",
+			"/Users/t",
+			"feat-a",
+			"addon-radar/src/api",
+		},
+		{
+			"claude --worktree where projectDir is the worktree path recovers repo name",
+			"/Users/t/Workspace/addon-radar/.claude/worktrees/my-feature",
+			"/Users/t/Workspace/addon-radar/.claude/worktrees/my-feature",
+			"/Users/t",
+			"my-feature",
+			"addon-radar",
+		},
+		{
+			"subdirectory inside --worktree session preserves subdir under repo name",
+			"/Users/t/Workspace/addon-radar/.claude/worktrees/my-feature/pkg/ui",
+			"/Users/t/Workspace/addon-radar/.claude/worktrees/my-feature",
+			"/Users/t",
+			"my-feature",
+			"addon-radar/pkg/ui",
+		},
+		{
+			"without worktree behaves identically to AbbreviatePath",
+			"/Users/t/Workspace/addon-radar/src",
+			"/Users/t/Workspace/addon-radar",
+			"/Users/t",
+			"",
+			"addon-radar/src",
+		},
+	}
+	for _, tt := range tests {
+		got := AbbreviatePathForWorktree(tt.cwd, tt.projectDir, tt.home, tt.wt)
+		if got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
