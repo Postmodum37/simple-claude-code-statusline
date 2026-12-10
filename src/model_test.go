@@ -100,6 +100,26 @@ func TestModelDisplayName(t *testing.T) {
 			want: "Opus 5.5",
 		},
 		{
+			name: "haiku 5.5",
+			id:   "claude-haiku-5-5",
+			want: "Haiku 5.5",
+		},
+		{
+			name: "sonnet 5.5",
+			id:   "claude-sonnet-5-5",
+			want: "Sonnet 5.5",
+		},
+		{
+			name: "fable 5.2",
+			id:   "claude-fable-5-2",
+			want: "Fable 5.2",
+		},
+		{
+			name: "mythos 5.2",
+			id:   "claude-mythos-5-2",
+			want: "Mythos 5.2",
+		},
+		{
 			name: "bedrock cross-region id with version suffix",
 			id:   "us.anthropic.claude-opus-4-6-v1:0",
 			want: "Opus 4.6",

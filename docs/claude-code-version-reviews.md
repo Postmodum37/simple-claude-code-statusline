@@ -166,9 +166,28 @@ Log of Claude Code releases reviewed for statusline-relevant changes (stdin JSON
 
 **v2.1.332 (targeted statusline-schema check, November 26, 2026; v2.1.281–v2.1.331 changelogs not reviewed)** — Binary-verified in the installed v2.1.332 builder (the function containing `exceeds_200k_tokens:`): `session_name` is emitted only when non-empty (the remote session name, else the session's title from `--name`, `/rename`, or Claude Code's generated title); `workspace.current_dir` carries the live cwd alongside the top-level `cwd`; `workspace.cloud_dir` is emitted only when set (absent from the public docs); `rate_limits.spend_limit` (gateway only) gains `used_usd`, `limit_usd` and `period` when the limit is in USD (the official docs date these to v2.1.284, per the plan's docs check, not rechecked here); `remote.session_id` is unchanged. Its re-run triggers include `columns`, `rows`, `cwd` and `sessionName` changes; on resize, the statusline received the new `COLUMNS` within a few seconds in host QA. Observed live: a `--name` value containing a ZWJ emoji (`🧑‍💻`) arrives in `session_name` with the joiner replaced by a space. Plugin v2.6.0 displays `session_name` first on row 1, prefers `workspace.current_dir` over `cwd`, fits both rows to `COLUMNS − 4`, and stops displaying `cost.total_lines_*`.
 
-## Statusline JSON field changes in v2.1.29–v2.1.280
+**v2.1.333** — No statusline JSON changes. The VS Code status-line pane fix is editor-only, not terminal stdin.
+
+**v2.1.334** — Fixed colors being lost in command output, and for colors written with colons, on the later lines of a multi-line status line — a rendering fix for multi-line ANSI output like ours. Also changed auto-compact's per-model auto setting to near 400K on most current 1M models (rolling out; on now with third-party providers or telemetry off), and added an Auto-compact window row to `/config`. `modelPricing` gained `cacheWrite5m`/`cacheWrite1h` and, for Haiku 5.5, `longPrompt` keys (may affect `cost.total_cost_usd`, which row 2 displays). No new statusline JSON fields.
+
+**v2.1.335** — No statusline JSON changes. The VS Code context-usage indicator fix (400K auto-compact window back to 1M) is editor-only.
+
+**v2.1.336** — **`context_window.used_percentage` and `remaining_percentage` denominator changed:** they now count against the auto-compact window, like `/context`; for the full window, use `total_input_tokens / context_window_size`. Our capped branch already recomputed the percentage as `total_input_tokens / compact.Window` (`newUsageRow` in `src/render.go`), so capped display is unchanged and now agrees with upstream; the uncapped path trusts `used_percentage` directly. Also: organizations managed in the Enterprise Admin Console can now push hooks and a status line via managed settings. No new statusline JSON fields.
+
+**v2.1.337** — No statusline JSON changes. Sign-in to an Enterprise Admin Console organization now keeps the computer's status line (and MCP server list) unless the console has its own.
+
+**v2.1.338** — Does not exist (no such GitHub release).
+
+**v2.1.339** — Haiku 5.5 added to `/model` on Bedrock, Vertex and Foundry (`claude-haiku-5-5`). No statusline JSON shape changes in the changelog.
+
+**v2.1.340** — `lockedEffortLevel` managed setting added (admins can lock the org effort level; `effort.level` reports the live value as before). No statusline JSON changes.
+
+**v2.1.341** — Fixed `/model` and `/fast` sometimes saying fast mode is on when it isn't — fast-mode on/off reporting reliability; we display the `fast_mode` boolean, whose shape is unchanged in the changelog. Strings in the installed v2.1.341 binary include `claude-haiku-5-5`, `claude-sonnet-5-5`/`[1m]`, `claude-fable-5-2`/`[1m]` and `claude-mythos-5-2`; the parser already outputs "Haiku 5.5" / "Sonnet 5.5" / "Fable 5.2" / "Mythos 5.2" (regression tests added in `src/model_test.go`). No new statusline JSON fields in the v2.1.333–v2.1.341 changelogs.
+
+## Statusline JSON field changes in v2.1.29–v2.1.341
 
 v2.1.47 added `workspace.added_dirs`. v2.1.50 introduced the `[1m]` suffix on model IDs for 1M context models (handled in `src/model.go` — we strip `[...]` before version parsing). v2.1.69 added the `worktree` object (name, path, branch, original_cwd, original_branch). v2.1.80 added `rate_limits` with five_hour/seven_day windows. v2.1.97/98 added `workspace.git_worktree` (skipped at first; used for the worktree tag from plugin v2.5.0). v2.1.119 added `effort.level` and `thinking.enabled` (now displayed inline with the model name). v2.1.145 added `pr.{number,url,review_state}` (displayed as a PR badge in the git segment from plugin v2.3.0) and `workspace.repo.{host,owner,name}` (not used). v2.1.196 added `prompt_id` (not used — correlation UUID, not display data). v2.1.234 added `pr.kind` (`"mr"`, rendered as `!N` from plugin v2.4.0). v2.1.251 added `rate_limits.spend_limit` and `prompt_cache` (not displayed). `fast_mode` (boolean) is documented and emitted by v2.1.259 (displayed as `⚡` from plugin v2.4.0). Rate-limit windows are now dropped from the JSON once their `resets_at` passes, so an absent window no longer implies an old Claude Code version. `session_name` and `workspace.current_dir` are also now documented in the official statusline docs. All other fields remained stable. v2.1.260–v2.1.280 added no fields.
+v2.1.333–v2.1.341 added no new statusline JSON fields; v2.1.336 changed the `used_percentage`/`remaining_percentage` denominator to the auto-compact window (see the per-version log above).
 
 ## Usage API changes
 
