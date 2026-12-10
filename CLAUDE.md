@@ -144,7 +144,7 @@ Do NOT bump version for:
 
 ## Claude Code Version Reviews
 
-**Last reviewed: v2.1.280 (September 23, 2026); targeted statusline-schema check of v2.1.332 on November 26, 2026.** The per-version log, field-change history, and tracked GitHub issues live in `docs/claude-code-version-reviews.md`. When reviewing a newer release, append an entry there and update this line. Verify claims against the installed binary (`~/.local/share/claude/versions/<version>`; the statusline JSON builder is the function containing `exceeds_200k_tokens:`), not only the changelog.
+**Last reviewed: v2.1.341 (December 10, 2026).** The per-version log, field-change history, and tracked GitHub issues live in `docs/claude-code-version-reviews.md`. When reviewing a newer release, append an entry there and update this line. Verify claims against the installed binary (`~/.local/share/claude/versions/<version>`; the statusline JSON builder is the function containing `exceeds_200k_tokens:`), not only the changelog.
 
 ### Statusline-related settings
 
