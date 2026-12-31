@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -798,6 +800,113 @@ func TestRenderContextColors(t *testing.T) {
 		if !strings.Contains(raw, want) {
 			t.Errorf("crossed threshold missing %q: %q", want, raw)
 		}
+	}
+}
+
+func TestRenderV21358AutoCompactEndToEnd(t *testing.T) {
+	for _, k := range []string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"} {
+		t.Setenv(k, "")
+	}
+	tests := []struct {
+		name         string
+		modelID      string
+		pct          float64
+		tokens       int
+		envWin       string
+		settingsJSON string
+		wantRow2     string
+	}{
+		{
+			name:     "Opus 5.6 auto 200k/400k",
+			modelID:  "claude-opus-5-6",
+			pct:      50,
+			tokens:   200000,
+			wantRow2: "━━━━━────┆ 50% 200k/400k↻",
+		},
+		{
+			name:     "Sonnet 5.6 auto near compact (355k/400k)",
+			modelID:  "claude-sonnet-5-6",
+			pct:      89,
+			tokens:   355000,
+			wantRow2: "━━━━━━━━━┆ 89% 355k/400k↻ ↻ 12k left",
+		},
+		{
+			name:     "Opus 5.6 auto at compact (370k/400k)",
+			modelID:  "claude-opus-5-6",
+			pct:      93,
+			tokens:   370000,
+			wantRow2: "━━━━━━━━━┆ 93% 370k/400k↻ ↻ compact!",
+		},
+		{
+			name:     "Opus 5.6 resumed >400k exception reconciles to 1m (450k/1m)",
+			modelID:  "claude-opus-5-6",
+			pct:      45,
+			tokens:   450000,
+			wantRow2: "━━━━━────┆ 45% 450k/1m",
+		},
+		{
+			name:     "Opus 5.6 load-raised 600k window (450k/600k)",
+			modelID:  "claude-opus-5-6",
+			pct:      75,
+			tokens:   450000,
+			wantRow2: "━━━━━━━━─┆ 75% 450k/600k↻",
+		},
+		{
+			name:     "CLAUDE_CODE_AUTO_COMPACT_WINDOW=500k override",
+			modelID:  "claude-opus-5-6",
+			pct:      50,
+			tokens:   250000,
+			envWin:   "500k",
+			wantRow2: "━━━━━────┆ 50% 250k/500k↻",
+		},
+		{
+			name:         "saved 400k + --autocompact 1M at 370k/37% (no false compact!)",
+			modelID:      "claude-opus-5-6",
+			pct:          37,
+			tokens:       370000,
+			settingsJSON: `{"autoCompactWindow": 400000}`,
+			wantRow2:     "━━━━─────┆ 37% 370k/1m",
+		},
+		{
+			name:         "saved 400k + --autocompact 1M at 946k/95%",
+			modelID:      "claude-opus-5-6",
+			pct:          95,
+			tokens:       946000,
+			settingsJSON: `{"autoCompactWindow": 400000}`,
+			wantRow2:     "━━━━━━━━━━ 95% 946k/1m",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tt.envWin)
+			s := &StdinData{
+				Version: "2.1.358",
+				Model:   ModelInfo{ID: tt.modelID},
+				ContextWindow: ContextInfo{
+					UsedPercentage:    ptrFloat64(tt.pct),
+					TotalInputTokens:  tt.tokens,
+					ContextWindowSize: 1000000,
+				},
+			}
+			cfg := CompactConfig{
+				ModelID:          tt.modelID,
+				ClaudeVersion:    s.Version,
+				UsedPercentage:   s.ContextWindow.UsedPercentage,
+				TotalInputTokens: s.ContextWindow.TotalInputTokens,
+			}
+			if tt.settingsJSON != "" {
+				p := filepath.Join(t.TempDir(), "settings.json")
+				if err := os.WriteFile(p, []byte(tt.settingsJSON), 0644); err != nil {
+					t.Fatal(err)
+				}
+				cfg.SettingsPaths = []string{p}
+			}
+			compact := GetCompactThreshold(s.ContextWindow.ContextWindowSize, cfg)
+			_, _, row2 := renderAt(t, s, nil, compact, 100)
+			if row2 != tt.wantRow2 {
+				t.Errorf("row2:\n got %q\nwant %q", row2, tt.wantRow2)
+			}
+		})
 	}
 }
 

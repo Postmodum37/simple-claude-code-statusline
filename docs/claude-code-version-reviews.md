@@ -184,10 +184,32 @@ Log of Claude Code releases reviewed for statusline-relevant changes (stdin JSON
 
 **v2.1.341** — Fixed `/model` and `/fast` sometimes saying fast mode is on when it isn't — fast-mode on/off reporting reliability; we display the `fast_mode` boolean, whose shape is unchanged in the changelog. Strings in the installed v2.1.341 binary include `claude-haiku-5-5`, `claude-sonnet-5-5`/`[1m]`, `claude-fable-5-2`/`[1m]` and `claude-mythos-5-2`; the parser already outputs "Haiku 5.5" / "Sonnet 5.5" / "Fable 5.2" / "Mythos 5.2" (regression tests added in `src/model_test.go`). No new statusline JSON fields in the v2.1.333–v2.1.341 changelogs.
 
-## Statusline JSON field changes in v2.1.29–v2.1.341
+**v2.1.342–v2.1.344** — Do not exist (no such GitHub releases).
+
+**v2.1.345** — Added `model` and `context_window.context_window_size` to tool/permission/Stop hooks (hooks only, not statusline stdin). Subagent statuslines use fewer tokens behind `ANTHROPIC_BASE_URL`. Automatic cryptanalysis fallback (`Fable 5.2 → 5.1`, `Opus 5.5 → Opus 5`); cloud `/autocompact` persistence. No statusline JSON changes.
+
+**v2.1.346** — Org effort cap fix (`low`/`medium` with `CLAUDE_CODE_EFFORT_LEVEL=auto|unset`). No statusline JSON changes.
+
+**v2.1.347** — Fixed `/cost` and status line reporting a false prompt-cache miss after advisor calls (`#114031`; affects `prompt_cache`, unused by us). No statusline JSON schema changes.
+
+**v2.1.348** — Reliability fix: stopping a status line, hook, or shell command on macOS/Linux no longer risks terminating an unrelated process that reused the same PID. No statusline JSON changes.
+
+**v2.1.349** — Fixed `/login` to another account resetting a 400K auto-compact window to 1M. No statusline JSON changes.
+
+**v2.1.350–v2.1.351** — Bug fixes and reliability improvements. No statusline JSON changes.
+
+**v2.1.352** — Fixed server-managed `autoCompactWindow` being ignored when managed settings weren't cached; running sessions now follow changes to a managed window. Changed Claude Desktop's Claude tab on third-party providers to a 500K auto-compact window for Sonnet 5.5 & Haiku 5.5; added fast mode on Google Cloud for Opus 5.5 & newest Fable. No statusline JSON changes.
+
+**v2.1.353** — Improved auto-compact timing on Bedrock/Vertex/Foundry and with telemetry off. No statusline JSON changes.
+
+**v2.1.354** — **Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) released**, both native 1M context ($4/$20 and $2/$10), now the default Opus/Sonnet on most plans and providers (default effort starts at `medium`; saved 5.5 effort levels and `autoCompactWindow` values do not carry over to 5.6). Sonnet 5.6 now rejects `thinking: disabled` (like Opus 5.6 / Opus 5.5 / Fable). Fast mode for Opus 5.6 added on Google Cloud and fixed fast mode sticking on after toggle-off. `ModelDisplayName` already outputs "Opus 5.6" / "Sonnet 5.6"; regression tests added in `src/model_test.go` in plugin v2.7.1. No statusline JSON schema changes.
+
+**v2.1.355–v2.1.358** — Bug fixes and reliability improvements (v2.1.358: Windows Git Bash `rm` check in auto mode). **Verified against the v2.1.358 binary (`__BUN` strings + live localhost mock-API probes) and official docs:** no new statusline JSON fields were added in v2.1.345–v2.1.358; `tengu_jaunty_breeze` has been removed, and current native-1M models (Fable/Mythos 5+, Opus 4.7+, Sonnet 5+, Haiku 5.5+) default to a 400K auto-compact window (`~367K` threshold) on `auto` (skipping the 400K default when `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is set), except when raised past 400K (fixed load > ~180K raising from `fromWindow` to `toWindow`, resumed >400K sessions, scheduled/self-hosted sessions) — with `used_percentage` measured against the live active window (`toWindow`). `CLAUDE_CODE_AUTO_COMPACT_WINDOW` accepts `k`/`M` shorthands (since v2.1.304). Plugin v2.7.1 adds the 400K built-in `auto` default, `version`-aware live `used_percentage` reconciliation for raised/uncapped/`--autocompact` sessions, and `k`/`M` env-var parsing.
+
+## Statusline JSON field changes in v2.1.29–v2.1.358
 
 v2.1.47 added `workspace.added_dirs`. v2.1.50 introduced the `[1m]` suffix on model IDs for 1M context models (handled in `src/model.go` — we strip `[...]` before version parsing). v2.1.69 added the `worktree` object (name, path, branch, original_cwd, original_branch). v2.1.80 added `rate_limits` with five_hour/seven_day windows. v2.1.97/98 added `workspace.git_worktree` (skipped at first; used for the worktree tag from plugin v2.5.0). v2.1.119 added `effort.level` and `thinking.enabled` (now displayed inline with the model name). v2.1.145 added `pr.{number,url,review_state}` (displayed as a PR badge in the git segment from plugin v2.3.0) and `workspace.repo.{host,owner,name}` (not used). v2.1.196 added `prompt_id` (not used — correlation UUID, not display data). v2.1.234 added `pr.kind` (`"mr"`, rendered as `!N` from plugin v2.4.0). v2.1.251 added `rate_limits.spend_limit` and `prompt_cache` (not displayed). `fast_mode` (boolean) is documented and emitted by v2.1.259 (displayed as `⚡` from plugin v2.4.0). Rate-limit windows are now dropped from the JSON once their `resets_at` passes, so an absent window no longer implies an old Claude Code version. `session_name` and `workspace.current_dir` are also now documented in the official statusline docs. All other fields remained stable. v2.1.260–v2.1.280 added no fields.
-v2.1.333–v2.1.341 added no new statusline JSON fields; v2.1.336 changed the `used_percentage`/`remaining_percentage` denominator to the auto-compact window (see the per-version log above).
+v2.1.333–v2.1.358 added no new statusline JSON fields; v2.1.336 changed the `used_percentage`/`remaining_percentage` denominator to the live active auto-compact window (see the per-version log above).
 
 ## Usage API changes
 

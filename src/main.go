@@ -18,6 +18,9 @@ func main() {
 
 	git := GetGitStatus(stdin.Workspace.ProjectDir, cacheDir)
 	compactCfg := DefaultCompactConfig(os.Getenv("HOME"), stdin.Workspace.ProjectDir, stdin.Model.ID)
+	compactCfg.ClaudeVersion = stdin.Version
+	compactCfg.UsedPercentage = stdin.ContextWindow.UsedPercentage
+	compactCfg.TotalInputTokens = stdin.ContextWindow.TotalInputTokens
 	compact := GetCompactThreshold(stdin.ContextWindow.ContextWindowSize, compactCfg)
 
 	Render(os.Stdout, stdin, git, compact, renderOptions{
