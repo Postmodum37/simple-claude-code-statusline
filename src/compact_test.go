@@ -11,6 +11,7 @@ func TestGetCompactThreshold(t *testing.T) {
 		name             string
 		contextWindow    int
 		modelID          string
+		claudeVersion    string
 		claudeJSON       string   // ~/.claude.json contents; empty = file absent
 		settings         []string // settings.json contents, lowest → highest precedence; "" = file absent
 		envVars          map[string]string
@@ -654,9 +655,52 @@ func TestGetCompactThreshold(t *testing.T) {
 			wantThresholdPt:  93,
 		},
 		{
-			name:             "v2.1.358 --autocompact 1M flag overrides explicit 400k setting once past 400k (450k/45%)",
+			name:             "v2.1.358 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE skips 400k default on native-1M auto",
 			contextWindow:    1000000,
 			modelID:          "claude-opus-5-6",
+			claudeVersion:    "2.1.358",
+			envVars:          map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"},
+			usedPct:          ptrFloat64(1),
+			totalInputTokens: 9000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    490000, // 50% of 980000
+			wantThresholdPt:  49,
+		},
+		{
+			name:             "v2.1.358 --autocompact 1M over saved 400k setting reconciles at 100k/10%",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			claudeVersion:    "2.1.358",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(10),
+			totalInputTokens: 100000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "v2.1.358 --autocompact 1M over saved 400k setting reconciles at 370k/37% (no false compact!)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			claudeVersion:    "2.1.358",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(37),
+			totalInputTokens: 370000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "v2.1.358 --autocompact 1M over saved 400k setting reconciles at 450k/45%",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			claudeVersion:    "2.1.358",
 			settings:         []string{`{"autoCompactWindow": 400000}`},
 			usedPct:          ptrFloat64(45),
 			totalInputTokens: 450000,
@@ -667,7 +711,48 @@ func TestGetCompactThreshold(t *testing.T) {
 			wantThresholdPt:  96,
 		},
 		{
+			name:             "v2.1.358 --autocompact 1M over saved 400k setting reconciles at 946k/95%",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			claudeVersion:    "2.1.358",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(95),
+			totalInputTokens: 946000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "versionless payload with saved 400k still reconciles at 946k/95% (unsaturated above cap)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(95),
+			totalInputTokens: 946000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
 			name:             "pre-v2.1.336 explicit 400k setting preserved when used_percentage is T/1M (271k/27%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-5",
+			claudeVersion:    "2.1.332",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(27),
+			totalInputTokens: 271000,
+			wantEnabled:      true,
+			wantWindow:       400000,
+			wantCapped:       true,
+			wantThreshTok:    367000,
+			wantThresholdPt:  91,
+		},
+		{
+			name:             "versionless explicit 400k setting preserved when used_percentage is T/1M (271k/27%)",
 			contextWindow:    1000000,
 			modelID:          "claude-opus-5-5",
 			settings:         []string{`{"autoCompactWindow": 400000}`},
@@ -727,6 +812,7 @@ func TestGetCompactThreshold(t *testing.T) {
 			cfg := CompactConfig{
 				ClaudeJSONPath:   filepath.Join(dir, "claude.json"),
 				ModelID:          tt.modelID,
+				ClaudeVersion:    tt.claudeVersion,
 				UsedPercentage:   tt.usedPct,
 				TotalInputTokens: tt.totalInputTokens,
 			}
@@ -824,6 +910,48 @@ func TestIsDefault400kModel(t *testing.T) {
 	}
 }
 
+func TestVersionAtLeast(t *testing.T) {
+	tests := []struct {
+		v    string
+		want bool
+	}{
+		{"2.1.358", true},
+		{"2.1.336", true},
+		{"v2.1.336", true},
+		{"2.1.336-beta.1", true},
+		{"2.2.0", true},
+		{"3.0.0", true},
+		{"2.1.335", false},
+		{"2.1.332", false},
+		{"2.0.999", false},
+		{"1.9.999", false},
+		{"", false},
+		{"not-a-version", false},
+		{"2.1", false},
+	}
+	for _, tt := range tests {
+		if got := versionAtLeast(tt.v, 2, 1, 336); got != tt.want {
+			t.Errorf("versionAtLeast(%q, 2, 1, 336) = %v, want %v", tt.v, got, tt.want)
+		}
+	}
+}
+
+func TestInferWindowFromPctNonRoundSweep(t *testing.T) {
+	// Non-round load-raised window (e.g. 625k): inferred window should stay
+	// tightly bounded around the true window across the session.
+	const trueWindow = 625000
+	for tokens := 300000; tokens < trueWindow-40000; tokens += 5000 {
+		p := rawExpectedPct(tokens, trueWindow)
+		got, ok := inferWindowFromPct(tokens, p, 1000000)
+		if !ok {
+			t.Fatalf("inferWindowFromPct(%d, %d) failed", tokens, p)
+		}
+		if diff := absInt(got - trueWindow); diff > 10000 {
+			t.Errorf("tokens=%d p=%d: inferred %d, diff=%d (>10k from %d)", tokens, p, got, diff, trueWindow)
+		}
+	}
+}
+
 func TestParseEnvCompactWindow(t *testing.T) {
 	tests := []struct {
 		in     string
@@ -831,8 +959,16 @@ func TestParseEnvCompactWindow(t *testing.T) {
 		wantOK bool
 	}{
 		{"200000", 200000, true},
+		{"+200000", 200000, true},
 		{" 400000 ", 400000, true},
+		{"200_000", 200000, true},
+		{"200,000", 200000, true},
+		{"200000.7", 200001, true},
+		{"2e5", 200000, true},
+		{"1e5", 100000, true},
 		{"200k", 200000, true},
+		{"+200k", 200000, true},
+		{"200 k", 200000, true},
 		{"200K", 200000, true},
 		{"400k", 400000, true},
 		{"500K", 500000, true},
@@ -840,7 +976,9 @@ func TestParseEnvCompactWindow(t *testing.T) {
 		{"1M", 1000000, true},
 		{" 500k ", 500000, true},
 		{"0.5m", 500000, true},
+		{".5m", 500000, true},
 		{"0.5M", 500000, true},
+		{"5.m", 1000000, true},
 		{"250.5k", 250500, true},
 		{"10000", 100000, true},
 		{"200", 100000, true},
@@ -848,8 +986,8 @@ func TestParseEnvCompactWindow(t *testing.T) {
 		{"2000000", 1000000, true},
 		{"2M", 1000000, true},
 		{"1.5M", 1000000, true},
-		{"9999999999999999999999M", 1000000, true},
-		{"99999999999999999999999", 1000000, true},
+		{"9999999999999999999999M", 0, false},
+		{"99999999999999999999999", 0, false},
 		{"", 0, false},
 		{"   ", 0, false},
 		{"0", 0, false},
@@ -858,15 +996,13 @@ func TestParseEnvCompactWindow(t *testing.T) {
 		{"0.0m", 0, false},
 		{"-100", 0, false},
 		{"-200k", 0, false},
-		{"+200k", 0, false},
 		{"auto", 0, false},
 		{"abc", 0, false},
 		{"200kb", 0, false},
-		{"200 k", 0, false},
-		{"100.5", 0, false},
-		{".5m", 0, false},
-		{"5.m", 0, false},
-		{"1e5", 0, false},
+		{"500000abc", 0, false},
+		{"_200000", 0, false},
+		{"200000,", 0, false},
+		{".", 0, false},
 		{"k", 0, false},
 		{"M", 0, false},
 	}

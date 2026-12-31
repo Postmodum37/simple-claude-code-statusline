@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -806,12 +808,13 @@ func TestRenderV21358AutoCompactEndToEnd(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	tests := []struct {
-		name     string
-		modelID  string
-		pct      float64
-		tokens   int
-		envWin   string
-		wantRow2 string
+		name         string
+		modelID      string
+		pct          float64
+		tokens       int
+		envWin       string
+		settingsJSON string
+		wantRow2     string
 	}{
 		{
 			name:     "Opus 5.6 auto 200k/400k",
@@ -856,12 +859,29 @@ func TestRenderV21358AutoCompactEndToEnd(t *testing.T) {
 			envWin:   "500k",
 			wantRow2: "━━━━━────┆ 50% 250k/500k↻",
 		},
+		{
+			name:         "saved 400k + --autocompact 1M at 370k/37% (no false compact!)",
+			modelID:      "claude-opus-5-6",
+			pct:          37,
+			tokens:       370000,
+			settingsJSON: `{"autoCompactWindow": 400000}`,
+			wantRow2:     "━━━━─────┆ 37% 370k/1m",
+		},
+		{
+			name:         "saved 400k + --autocompact 1M at 946k/95%",
+			modelID:      "claude-opus-5-6",
+			pct:          95,
+			tokens:       946000,
+			settingsJSON: `{"autoCompactWindow": 400000}`,
+			wantRow2:     "━━━━━━━━━━ 95% 946k/1m",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tt.envWin)
 			s := &StdinData{
-				Model: ModelInfo{ID: tt.modelID},
+				Version: "2.1.358",
+				Model:   ModelInfo{ID: tt.modelID},
 				ContextWindow: ContextInfo{
 					UsedPercentage:    ptrFloat64(tt.pct),
 					TotalInputTokens:  tt.tokens,
@@ -870,8 +890,16 @@ func TestRenderV21358AutoCompactEndToEnd(t *testing.T) {
 			}
 			cfg := CompactConfig{
 				ModelID:          tt.modelID,
+				ClaudeVersion:    s.Version,
 				UsedPercentage:   s.ContextWindow.UsedPercentage,
 				TotalInputTokens: s.ContextWindow.TotalInputTokens,
+			}
+			if tt.settingsJSON != "" {
+				p := filepath.Join(t.TempDir(), "settings.json")
+				if err := os.WriteFile(p, []byte(tt.settingsJSON), 0644); err != nil {
+					t.Fatal(err)
+				}
+				cfg.SettingsPaths = []string{p}
 			}
 			compact := GetCompactThreshold(s.ContextWindow.ContextWindowSize, cfg)
 			_, _, row2 := renderAt(t, s, nil, compact, 100)

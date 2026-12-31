@@ -68,6 +68,7 @@ func TestParseStdin(t *testing.T) {
 			input: fullPayload,
 			want: StdinData{
 				SessionName: "refactor",
+				Version:     "2.1.332",
 				Model:       ModelInfo{ID: "claude-opus-5-5[1m]", DisplayName: "Opus 5.5"},
 				CWD:         "/home/user/project/src",
 				Workspace:   WorkspaceInfo{CurrentDir: "/home/user/project/src", ProjectDir: "/home/user/project", GitWorktree: "feature-x"},

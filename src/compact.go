@@ -27,6 +27,10 @@ type CompactConfig struct {
 	// ModelID selects per-model overrides in settings.json and ~/.claude.json,
 	// and identifies current native-1M models whose default "auto" window is 400k.
 	ModelID string
+	// ClaudeVersion is the CLI version from stdin JSON (e.g. "2.1.358").
+	// Payloads from v2.1.336+ compute UsedPercentage against the live active
+	// auto-compact window rather than context_window_size.
+	ClaudeVersion string
 	// UsedPercentage and TotalInputTokens optionally supply the live context
 	// usage from stdin JSON. Since Claude Code v2.1.336, UsedPercentage divides
 	// by the active auto-compact window, letting auto-resolved windows track
@@ -120,12 +124,14 @@ func GetCompactThreshold(contextWindowSize int, cfg CompactConfig) CompactInfo {
 		return CompactInfo{}
 	}
 
+	pctOverride, hasPctOverride := parseAutoCompactPctOverride()
+
 	// 3. Auto-compact window: env var → settings (per-model & top-level) →
 	//    clientData / server per-model cache → GrowthBook experiment →
-	//    built-in 400k auto default (native-1M models) → model window,
-	//    then reconciled with observed live used_percentage when available.
-	cappedWindow, src := resolveAutoCompactWindow(contextWindowSize, cfg.ModelID, settingsLowToHigh, legacy)
-	cappedWindow = reconcileObservedWindow(cappedWindow, src, contextWindowSize, cfg.TotalInputTokens, cfg.UsedPercentage)
+	//    built-in 400k auto default (native-1M models unless PCT_OVERRIDE set) →
+	//    model window, then reconciled with observed live used_percentage.
+	cappedWindow, src := resolveAutoCompactWindow(contextWindowSize, cfg.ModelID, settingsLowToHigh, legacy, hasPctOverride)
+	cappedWindow = reconcileObservedWindow(cappedWindow, src, contextWindowSize, cfg.TotalInputTokens, cfg.UsedPercentage, cfg.ClaudeVersion)
 
 	// 4. Output reserve: 20k, or less when the max output is configured lower.
 	outputReserve := compactOutputReserve
@@ -139,8 +145,8 @@ func GetCompactThreshold(contextWindowSize int, cfg CompactConfig) CompactInfo {
 
 	// 5. Threshold, optionally lowered by CLAUDE_AUTOCOMPACT_PCT_OVERRIDE.
 	threshold := effectiveWindow - compactBuffer
-	if pct, ok := envInt(os.Getenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")); ok && pct >= 1 && pct <= 100 {
-		if userThreshold := effectiveWindow * pct / 100; userThreshold < threshold {
+	if hasPctOverride {
+		if userThreshold := effectiveWindow * pctOverride / 100; userThreshold < threshold {
 			threshold = userThreshold
 		}
 	}
@@ -183,7 +189,7 @@ const (
 // resolveAutoCompactWindow returns the effective auto-compact window clamped
 // to contextWindowSize and its provenance, mirroring Claude Code v2.1.358's
 // resolveAutoCompactWindow precedence.
-func resolveAutoCompactWindow(contextWindowSize int, modelID string, settingsLowToHigh []map[string]any, legacy map[string]any) (int, windowSource) {
+func resolveAutoCompactWindow(contextWindowSize int, modelID string, settingsLowToHigh []map[string]any, legacy map[string]any, hasPctOverride bool) (int, windowSource) {
 	// 3a. Environment variable override (k/M shorthands supported, clamped to [100k, 1M]).
 	if n, ok := parseEnvCompactWindow(os.Getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW")); ok {
 		return min(contextWindowSize, n), windowSourceExplicit
@@ -207,13 +213,22 @@ func resolveAutoCompactWindow(contextWindowSize int, modelID string, settingsLow
 		if n, ok := cachedExperimentWindow(legacy, modelID); ok {
 			return min(contextWindowSize, n), windowSourceCache
 		}
-		// 3e. Built-in v2.1.334+ "auto" default (400k) on current native-1M models.
-		if isDefault400kModel(modelID) {
+		// 3e. Built-in v2.1.334+ "auto" default (400k) on current native-1M
+		//     models; skipped when CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is active
+		//     (Claude Code keeps the full 1M auto window for pct overrides).
+		if !hasPctOverride && isDefault400kModel(modelID) {
 			return defaultAutoCompactWindow, windowSourceDefault
 		}
 	}
 
 	return contextWindowSize, windowSourceModel
+}
+
+func parseAutoCompactPctOverride() (int, bool) {
+	if pct, ok := envInt(os.Getenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")); ok && pct >= 1 && pct <= 100 {
+		return pct, true
+	}
+	return 0, false
 }
 
 // isDefault400kModel reports whether modelID is a current native-1M model whose
@@ -259,7 +274,7 @@ func isDefault400kModel(modelID string) bool {
 // run past 400k on "auto" (resumed >400k conversations, >180k fixed-load raises
 // to a larger toWindow, scheduled/self-hosted tasks, or pre-v2.1.334 runs) as
 // well as one-launch --autocompact overrides not saved to settings.json.
-func reconcileObservedWindow(window int, src windowSource, contextWindowSize, tokens int, usedPct *float64) int {
+func reconcileObservedWindow(window int, src windowSource, contextWindowSize, tokens int, usedPct *float64, claudeVersion string) int {
 	if usedPct == nil || tokens <= 0 || contextWindowSize <= 0 {
 		return window
 	}
@@ -268,10 +283,11 @@ func reconcileObservedWindow(window int, src windowSource, contextWindowSize, to
 		return window
 	}
 	p := int(math.Round(rawPct))
+	v336Plus := versionAtLeast(claudeVersion, 2, 1, 336)
 
-	// At saturation (100%), an auto-default cap shouldn't shadow a full-window
-	// session already near contextWindowSize (e.g. 995k tokens on a 1M session).
-	if p == 100 && src != windowSourceExplicit && window < contextWindowSize &&
+	// At saturation (100%), a smaller resolved cap shouldn't shadow a
+	// full-window session already near contextWindowSize (e.g. 995k/1M).
+	if p == 100 && (src != windowSourceExplicit || v336Plus) && window < contextWindowSize &&
 		pctMatchesWindow(p, tokens, contextWindowSize) {
 		return contextWindowSize
 	}
@@ -280,14 +296,15 @@ func reconcileObservedWindow(window int, src windowSource, contextWindowSize, to
 		return window
 	}
 
-	// Preserve explicit caps from env/settings on pre-v2.1.336 payloads (where
-	// used_percentage divided by context_window_size instead of the cap), unless
-	// tokens have already exceeded the cap with an unsaturated percentage (proving
-	// a higher active window, e.g. --autocompact 1M) or an explicit uncapped 1M
-	// shows a strictly tighter runtime cap (e.g. --autocompact 500k).
-	if src == windowSourceExplicit {
+	// Only payloads older than v2.1.336 (or missing a version field) can report
+	// used_percentage against context_window_size while a smaller explicit cap
+	// is active. Keep that guard strictly for pre-v2.1.336 / versionless inputs
+	// so v2.1.336+ --autocompact or server-managed overrides reconcile cleanly
+	// at every token count. Even without a version, tokens > window with an
+	// unsaturated p < 100 proves the active window is larger than window.
+	if src == windowSourceExplicit && !v336Plus {
 		if window < contextWindowSize {
-			if tokens <= window || p >= 95 {
+			if tokens <= window || p == 100 {
 				return window
 			}
 		} else if p <= rawExpectedPct(tokens, contextWindowSize)+1 {
@@ -302,13 +319,45 @@ func reconcileObservedWindow(window int, src windowSource, contextWindowSize, to
 
 	// 2. Infer an intermediate runtime window (e.g. >180k fixed-load raise to
 	//    600k, --autocompact 500k, or 400k auto on a future unlisted model).
-	if p >= 5 && p < 100 {
+	//    Require p >= 10 so ±0.5% integer rounding stays within ±5% error.
+	if p >= 10 && p < 100 {
 		if inferred, ok := inferWindowFromPct(tokens, p, contextWindowSize); ok {
 			return inferred
 		}
 	}
 
 	return window
+}
+
+// versionAtLeast reports whether a semver string like "2.1.358" (with optional
+// leading "v" or pre-release/build suffix) is >= wantMajor.wantMinor.wantPatch.
+func versionAtLeast(v string, wantMajor, wantMinor, wantPatch int) bool {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	if !isDigits(parts[0]) || !isDigits(parts[1]) || !isDigits(parts[2]) {
+		return false
+	}
+	maj, err0 := strconv.Atoi(parts[0])
+	minV, err1 := strconv.Atoi(parts[1])
+	pat, err2 := strconv.Atoi(parts[2])
+	if err0 != nil || err1 != nil || err2 != nil {
+		return false
+	}
+	if maj != wantMajor {
+		return maj > wantMajor
+	}
+	if minV != wantMinor {
+		return minV > wantMinor
+	}
+	return pat >= wantPatch
 }
 
 func rawExpectedPct(tokens, window int) int {
@@ -336,11 +385,15 @@ func inferWindowFromPct(tokens, pct, maxWindow int) (int, bool) {
 	raw := (tokens*100 + pct/2) / pct
 	clamped := min(max(raw, compactWindowMin), maxWindow)
 
-	for _, step := range []int{50000, 10000} {
-		snapped := ((clamped + step/2) / step) * step
-		snapped = min(max(snapped, compactWindowMin), maxWindow)
-		if pctMatchesWindow(pct, tokens, snapped) {
-			return snapped, true
+	// Prefer an exact percentage match on 50k then 10k steps before allowing ±1%
+	// tolerance, keeping non-round load-raised windows tightly centered.
+	for _, tol := range []int{0, 1} {
+		for _, step := range []int{50000, 10000} {
+			snapped := ((clamped + step/2) / step) * step
+			snapped = min(max(snapped, compactWindowMin), maxWindow)
+			if absInt(pct-rawExpectedPct(tokens, snapped)) <= tol {
+				return snapped, true
+			}
 		}
 	}
 	if pctMatchesWindow(pct, tokens, clamped) {
@@ -640,8 +693,15 @@ func parseCompactTokenString(s string) (int, bool) {
 	return val, true
 }
 
+// maxEnvCompactTokens bounds accepted CLAUDE_CODE_AUTO_COMPACT_WINDOW inputs
+// to JS safe-integer range so absurd overflow strings (e.g. 23-digit numbers)
+// are ignored just like Claude Code v2.1.358, while realistic values > 1M (e.g.
+// "2M", "2000000") still clamp to compactWindowMax.
+const maxEnvCompactTokens = 9007199254740991.0 // 2^53 - 1 (Number.MAX_SAFE_INTEGER)
+
 // parseEnvCompactWindow parses CLAUDE_CODE_AUTO_COMPACT_WINDOW values such as
-// "200000", "200k", "400K", "500k", "1M", or "0.5m". Positive values clamp to
+// "200000", "200_000", "200,000", "+200k", "400K", "500 k", "1M", "0.5m",
+// ".5m", or "2e5". Positive values within safe integer range clamp to
 // [compactWindowMin, compactWindowMax]; invalid or non-positive values return
 // (0, false) so Claude Code's normal resolution proceeds.
 func parseEnvCompactWindow(s string) (int, bool) {
@@ -649,58 +709,91 @@ func parseEnvCompactWindow(s string) (int, bool) {
 	if s == "" {
 		return 0, false
 	}
-	mult := 1
+	mult := 1.0
 	switch {
 	case strings.HasSuffix(s, "k"):
 		mult = 1000
-		s = strings.TrimSuffix(s, "k")
+		s = strings.TrimSpace(strings.TrimSuffix(s, "k"))
 	case strings.HasSuffix(s, "m"):
 		mult = 1000000
-		s = strings.TrimSuffix(s, "m")
+		s = strings.TrimSpace(strings.TrimSuffix(s, "m"))
 	}
+	s = strings.TrimPrefix(s, "+")
 	if s == "" {
 		return 0, false
 	}
 
-	if mult == 1 {
-		if !isDigits(s) || strings.TrimLeft(s, "0") == "" {
-			return 0, false
-		}
-		n, err := strconv.Atoi(s)
-		if err != nil {
-			return compactWindowMax, true
-		}
-		return min(max(n, compactWindowMin), compactWindowMax), true
-	}
-
-	if !isUnsignedDecimal(s) {
+	cleaned := stripNumericSeparators(s)
+	if !isUnsignedFloat(cleaned) {
 		return 0, false
 	}
-	f, err := strconv.ParseFloat(s, 64)
+	f, err := strconv.ParseFloat(cleaned, 64)
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false
 	}
-	if math.IsNaN(f) || f <= 0 {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 		return 0, false
 	}
-	if math.IsInf(f, 1) || f*float64(mult) >= float64(compactWindowMax) {
+	total := f * mult
+	if math.IsInf(total, 0) || total > maxEnvCompactTokens {
+		return 0, false
+	}
+	if total >= float64(compactWindowMax) {
 		return compactWindowMax, true
 	}
-	val := int(math.Round(f * float64(mult)))
+	val := int(math.Round(total))
 	if val <= 0 {
 		return 0, false
 	}
 	return min(max(val, compactWindowMin), compactWindowMax), true
 }
 
-func isUnsignedDecimal(s string) bool {
+// stripNumericSeparators removes "_" and "," separators only when placed
+// between digits (so "200_000" and "200,000" normalize cleanly while "_200" or
+// "200," remain invalid).
+func stripNumericSeparators(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if (s[i] == '_' || s[i] == ',') &&
+			i > 0 && i+1 < len(s) &&
+			s[i-1] >= '0' && s[i-1] <= '9' &&
+			s[i+1] >= '0' && s[i+1] <= '9' {
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// isUnsignedFloat accepts unsigned decimal/scientific forms such as "200000",
+// "0.5", ".5", "5.", "200000.7", or "2e5" (no leading sign, hex, NaN, or Inf).
+func isUnsignedFloat(s string) bool {
 	if s == "" {
 		return false
 	}
-	if dot := strings.IndexByte(s, '.'); dot >= 0 {
-		return isDigits(s[:dot]) && isDigits(s[dot+1:])
+	mantissa := s
+	if idx := strings.IndexByte(s, 'e'); idx >= 0 {
+		mantissa = s[:idx]
+		exp := s[idx+1:]
+		if len(exp) > 0 && (exp[0] == '+' || exp[0] == '-') {
+			exp = exp[1:]
+		}
+		if !isDigits(exp) {
+			return false
+		}
 	}
-	return isDigits(s)
+	if mantissa == "" {
+		return false
+	}
+	if dot := strings.IndexByte(mantissa, '.'); dot >= 0 {
+		left, right := mantissa[:dot], mantissa[dot+1:]
+		if left == "" && right == "" {
+			return false
+		}
+		return (left == "" || isDigits(left)) && (right == "" || isDigits(right))
+	}
+	return isDigits(mantissa)
 }
 
 func envInt(s string) (int, bool) {
