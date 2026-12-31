@@ -93,7 +93,7 @@ func AbbreviatePath(cwd, projectDir, home string) string {
 		return ""
 	}
 	if rel, ok := pathWithin(cwd, projectDir); ok {
-		name := filepath.Base(filepath.Clean(projectDir))
+		name := filepath.ToSlash(filepath.Base(filepath.Clean(projectDir)))
 		switch {
 		case rel == "":
 			return name
@@ -103,8 +103,8 @@ func AbbreviatePath(cwd, projectDir, home string) string {
 		return name + "/" + rel
 	}
 
-	display := cwd
-	if rel, ok := pathWithin(cwd, home); ok && filepath.Clean(home) != "/" {
+	display := filepath.ToSlash(cwd)
+	if rel, ok := pathWithin(cwd, home); ok && filepath.ToSlash(filepath.Clean(home)) != "/" {
 		display = "~"
 		if rel != "" {
 			display += "/" + rel
@@ -155,7 +155,7 @@ func AbbreviatePathForWorktree(cwd, projectDir, home, worktree string) string {
 		}
 		if rel, ok := pathWithin(cwd, projectDir); ok {
 			if stripped, ok := stripWorktreePrefix(rel, worktree); ok {
-				name := filepath.Base(filepath.Clean(projectDir))
+				name := filepath.ToSlash(filepath.Base(filepath.Clean(projectDir)))
 				switch {
 				case stripped == "":
 					return name
@@ -175,7 +175,7 @@ func stripWorktreeSuffix(path, worktree string) (string, bool) {
 	if path == "" || worktree == "" {
 		return "", false
 	}
-	clean := filepath.Clean(path)
+	clean := filepath.ToSlash(filepath.Clean(path))
 	for _, marker := range []string{"/.claude/worktrees/" + worktree, "/.worktrees/" + worktree} {
 		if strings.HasSuffix(clean, marker) {
 			root := strings.TrimSuffix(clean, marker)
@@ -212,7 +212,7 @@ func pathWithin(path, base string) (string, bool) {
 	if base == "" {
 		return "", false
 	}
-	path, base = filepath.Clean(path), filepath.Clean(base)
+	path, base = filepath.ToSlash(filepath.Clean(path)), filepath.ToSlash(filepath.Clean(base))
 	if path == base {
 		return "", true
 	}

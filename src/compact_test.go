@@ -475,7 +475,7 @@ func TestCanonicalModelID(t *testing.T) {
 
 func TestDefaultCompactConfig(t *testing.T) {
 	cfg := DefaultCompactConfig("/home/u", "/repo", "claude-opus-5")
-	if cfg.ClaudeJSONPath != "/home/u/.claude.json" {
+	if cfg.ClaudeJSONPath != filepath.FromSlash("/home/u/.claude.json") {
 		t.Errorf("ClaudeJSONPath = %q", cfg.ClaudeJSONPath)
 	}
 	if cfg.ModelID != "claude-opus-5" {
@@ -486,7 +486,7 @@ func TestDefaultCompactConfig(t *testing.T) {
 		t.Fatalf("SettingsPaths = %v, want at least %v", cfg.SettingsPaths, want)
 	}
 	for i, w := range want {
-		if cfg.SettingsPaths[i] != w {
+		if w = filepath.FromSlash(w); cfg.SettingsPaths[i] != w {
 			t.Errorf("SettingsPaths[%d] = %q, want %q", i, cfg.SettingsPaths[i], w)
 		}
 	}
