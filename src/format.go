@@ -179,8 +179,8 @@ func stripWorktreeSuffix(path, worktree string) (string, bool) {
 	for _, marker := range []string{"/.claude/worktrees/" + worktree, "/.worktrees/" + worktree} {
 		if strings.HasSuffix(clean, marker) {
 			root := strings.TrimSuffix(clean, marker)
-			if root == "" {
-				root = "/"
+			if root == filepath.VolumeName(root) {
+				root += "/"
 			}
 			return root, true
 		}

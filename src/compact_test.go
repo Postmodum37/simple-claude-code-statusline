@@ -8,17 +8,19 @@ import (
 
 func TestGetCompactThreshold(t *testing.T) {
 	tests := []struct {
-		name            string
-		contextWindow   int
-		modelID         string
-		claudeJSON      string   // ~/.claude.json contents; empty = file absent
-		settings        []string // settings.json contents, lowest → highest precedence; "" = file absent
-		envVars         map[string]string
-		wantEnabled     bool
-		wantWindow      int
-		wantCapped      bool
-		wantThreshTok   int
-		wantThresholdPt int
+		name             string
+		contextWindow    int
+		modelID          string
+		claudeJSON       string   // ~/.claude.json contents; empty = file absent
+		settings         []string // settings.json contents, lowest → highest precedence; "" = file absent
+		envVars          map[string]string
+		usedPct          *float64
+		totalInputTokens int
+		wantEnabled      bool
+		wantWindow       int
+		wantCapped       bool
+		wantThreshTok    int
+		wantThresholdPt  int
 	}{
 		{
 			name:            "200k context, auto-compact enabled by default (no files)",
@@ -79,9 +81,20 @@ func TestGetCompactThreshold(t *testing.T) {
 			wantThresholdPt: 91,
 		},
 		{
-			name:            "modelSettings for another model does not apply",
+			name:            "modelSettings for another model does not apply (fable-5-2 keeps 400k auto default)",
 			contextWindow:   1000000,
 			modelID:         "claude-fable-5-2",
+			settings:        []string{`{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000}}}`},
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
+		},
+		{
+			name:            "modelSettings for another model does not apply (non-native 1M Opus 4.6 stays 1M)",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-4-6[1m]",
 			settings:        []string{`{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 400000}}}`},
 			wantEnabled:     true,
 			wantWindow:      1000000,
@@ -115,13 +128,58 @@ func TestGetCompactThreshold(t *testing.T) {
 			wantThresholdPt: 93, // 467k/500k = 93.4 → 93
 		},
 		{
-			name:            "higher-precedence modelSettings 'auto' clears lower-layer cap",
+			name:            "higher-precedence modelSettings 'auto' clears lower-layer cap to 400k default on Opus 5.5",
 			contextWindow:   1000000,
 			modelID:         "claude-opus-5-5",
 			settings: []string{
-				`{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 400000}}}`,
+				`{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000}}}`,
 				`{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}}}`,
 			},
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
+		},
+		{
+			name:            "higher-precedence modelSettings 'auto' clears lower-layer cap to 1M on non-native 1M Opus 4.6",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-4-6[1m]",
+			settings: []string{
+				`{"modelSettings": {"claude-opus-4-6": {"autoCompactWindow": 400000}}}`,
+				`{"modelSettings": {"claude-opus-4-6": {"autoCompactWindow": "auto"}}}`,
+			},
+			wantEnabled:     true,
+			wantWindow:      1000000,
+			wantCapped:      false,
+			wantThreshTok:   967000,
+			wantThresholdPt: 96,
+		},
+		{
+			name:            "v2.1.358 Opus 5.6 defaults to 400k on auto",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
+		},
+		{
+			name:            "v2.1.358 Sonnet 5.6 defaults to 400k on auto",
+			contextWindow:   1000000,
+			modelID:         "claude-sonnet-5-6",
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
+		},
+		{
+			name:            "explicit /autocompact 1M in modelSettings opts out of 400k default",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			settings:        []string{`{"modelSettings": {"claude-opus-5-6": {"autoCompactWindow": 1000000}}}`},
 			wantEnabled:     true,
 			wantWindow:      1000000,
 			wantCapped:      false,
@@ -175,6 +233,93 @@ func TestGetCompactThreshold(t *testing.T) {
 			wantCapped:      false,
 			wantThreshTok:   167000,
 			wantThresholdPt: 83,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW parses lowercase k suffix",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500k"},
+			wantEnabled:     true,
+			wantWindow:      500000,
+			wantCapped:      true,
+			wantThreshTok:   467000,
+			wantThresholdPt: 93,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW parses uppercase K suffix",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200K"},
+			wantEnabled:     true,
+			wantWindow:      200000,
+			wantCapped:      true,
+			wantThreshTok:   167000,
+			wantThresholdPt: 83,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW parses 1M suffix to opt out of 400k default",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1M"},
+			wantEnabled:     true,
+			wantWindow:      1000000,
+			wantCapped:      false,
+			wantThreshTok:   967000,
+			wantThresholdPt: 96,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW parses decimal M suffix",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "0.5m"},
+			wantEnabled:     true,
+			wantWindow:      500000,
+			wantCapped:      true,
+			wantThreshTok:   467000,
+			wantThresholdPt: 93,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW 50k clamps up to 100k",
+			contextWindow:   1000000,
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "50k"},
+			wantEnabled:     true,
+			wantWindow:      100000,
+			wantCapped:      true,
+			wantThreshTok:   67000,
+			wantThresholdPt: 67,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW 2M clamps down to 1M",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "2M"},
+			wantEnabled:     true,
+			wantWindow:      1000000,
+			wantCapped:      false,
+			wantThreshTok:   967000,
+			wantThresholdPt: 96,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW invalid value is ignored (falls back to 400k default)",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "not-a-size"},
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
+		},
+		{
+			name:            "CLAUDE_CODE_AUTO_COMPACT_WINDOW zero or negative value is ignored",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-5-6",
+			envVars:         map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "-200k"},
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
 		},
 		{
 			name:          "legacy ~/.claude.json disables auto-compact",
@@ -309,9 +454,20 @@ func TestGetCompactThreshold(t *testing.T) {
 			wantThresholdPt: 93,
 		},
 		{
-			name:            "per-model cache for a different model is ignored",
+			name:            "per-model cache for a different model is ignored (Opus 5 keeps 400k default)",
 			contextWindow:   1000000,
 			modelID:         "claude-opus-5",
+			claudeJSON:      `{"autoCompactWindowsCache": {"claude-sonnet-5": 500000}}`,
+			wantEnabled:     true,
+			wantWindow:      400000,
+			wantCapped:      true,
+			wantThreshTok:   367000,
+			wantThresholdPt: 91,
+		},
+		{
+			name:            "per-model cache for a different model is ignored (Opus 4.6 1M stays 1M)",
+			contextWindow:   1000000,
+			modelID:         "claude-opus-4-6[1m]",
 			claudeJSON:      `{"autoCompactWindowsCache": {"claude-sonnet-5": 500000}}`,
 			wantEnabled:     true,
 			wantWindow:      1000000,
@@ -400,6 +556,162 @@ func TestGetCompactThreshold(t *testing.T) {
 			settings:      []string{`{"autoCompactEnabled": false}`, `{not json`},
 			wantEnabled:   false,
 		},
+		{
+			name:             "v2.1.358 live 400k auto session confirmed at 200k/50%",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(50),
+			totalInputTokens: 200000,
+			wantEnabled:      true,
+			wantWindow:       400000,
+			wantCapped:       true,
+			wantThreshTok:    367000,
+			wantThresholdPt:  91,
+		},
+		{
+			name:             "v2.1.358 live 400k auto session stays capped on overshoot (410k/100%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(100),
+			totalInputTokens: 410000,
+			wantEnabled:      true,
+			wantWindow:       400000,
+			wantCapped:       true,
+			wantThreshTok:    367000,
+			wantThresholdPt:  91,
+		},
+		{
+			name:             "v2.1.358 resumed >400k session on auto reconciles to 1M (450k/45%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(45),
+			totalInputTokens: 450000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "v2.1.358 scheduled/pre-334 1M session on auto reconciles to 1M (200k/20%)",
+			contextWindow:    1000000,
+			modelID:          "claude-sonnet-5-6",
+			usedPct:          ptrFloat64(20),
+			totalInputTokens: 200000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "v2.1.358 near-1M session on auto reconciles to 1M at 990k/99%",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(99),
+			totalInputTokens: 990000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "v2.1.358 full-1M session on auto reconciles to 1M at 996k/100%",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(100),
+			totalInputTokens: 996000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "v2.1.358 load-raised (>180k fixed load) auto session infers 600k window (450k/75%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(75),
+			totalInputTokens: 450000,
+			wantEnabled:      true,
+			wantWindow:       600000,
+			wantCapped:       true,
+			wantThreshTok:    567000,
+			wantThresholdPt:  94,
+		},
+		{
+			name:             "v2.1.358 --autocompact 500k flag overrides explicit 1M setting (250k/50%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			settings:         []string{`{"autoCompactWindow": 1000000}`},
+			usedPct:          ptrFloat64(50),
+			totalInputTokens: 250000,
+			wantEnabled:      true,
+			wantWindow:       500000,
+			wantCapped:       true,
+			wantThreshTok:    467000,
+			wantThresholdPt:  93,
+		},
+		{
+			name:             "v2.1.358 --autocompact 1M flag overrides explicit 400k setting once past 400k (450k/45%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(45),
+			totalInputTokens: 450000,
+			wantEnabled:      true,
+			wantWindow:       1000000,
+			wantCapped:       false,
+			wantThreshTok:    967000,
+			wantThresholdPt:  96,
+		},
+		{
+			name:             "pre-v2.1.336 explicit 400k setting preserved when used_percentage is T/1M (271k/27%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-5",
+			settings:         []string{`{"autoCompactWindow": 400000}`},
+			usedPct:          ptrFloat64(27),
+			totalInputTokens: 271000,
+			wantEnabled:      true,
+			wantWindow:       400000,
+			wantCapped:       true,
+			wantThreshTok:    367000,
+			wantThresholdPt:  91,
+		},
+		{
+			name:             "tiny token count on auto keeps 400k default without rounding jitter (4k/0%)",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			usedPct:          ptrFloat64(0),
+			totalInputTokens: 4000,
+			wantEnabled:      true,
+			wantWindow:       400000,
+			wantCapped:       true,
+			wantThreshTok:    367000,
+			wantThresholdPt:  91,
+		},
+		{
+			name:             "unlisted future 1M model infers 400k from live 200k/50%",
+			contextWindow:    1000000,
+			modelID:          "claude-future-6",
+			usedPct:          ptrFloat64(50),
+			totalInputTokens: 200000,
+			wantEnabled:      true,
+			wantWindow:       400000,
+			wantCapped:       true,
+			wantThreshTok:    367000,
+			wantThresholdPt:  91,
+		},
+		{
+			name:             "auto-compact disabled stays disabled even with live used_percentage",
+			contextWindow:    1000000,
+			modelID:          "claude-opus-5-6",
+			envVars:          map[string]string{"DISABLE_AUTO_COMPACT": "1"},
+			usedPct:          ptrFloat64(50),
+			totalInputTokens: 200000,
+			wantEnabled:      false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -413,8 +725,10 @@ func TestGetCompactThreshold(t *testing.T) {
 
 			dir := t.TempDir()
 			cfg := CompactConfig{
-				ClaudeJSONPath: filepath.Join(dir, "claude.json"),
-				ModelID:        tt.modelID,
+				ClaudeJSONPath:   filepath.Join(dir, "claude.json"),
+				ModelID:          tt.modelID,
+				UsedPercentage:   tt.usedPct,
+				TotalInputTokens: tt.totalInputTokens,
 			}
 			if tt.claudeJSON != "" {
 				if err := os.WriteFile(cfg.ClaudeJSONPath, []byte(tt.claudeJSON), 0644); err != nil {
@@ -462,6 +776,8 @@ func TestCanonicalModelID(t *testing.T) {
 		{"claude-opus-5-5", "claude-opus-5-5"},
 		{"claude-opus-5-5[1m]", "claude-opus-5-5"},
 		{"us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5"},
+		{"claude-opus-5-6", "claude-opus-5-6"},
+		{"us.anthropic.claude-sonnet-5-6", "claude-sonnet-5-6"},
 		{"claude-opus-4-5@20251101", "claude-opus-4-5"},
 		{"claude-sonnet-4-20250514", "claude-sonnet-4"},
 		{"", ""},
@@ -469,6 +785,95 @@ func TestCanonicalModelID(t *testing.T) {
 	for _, tt := range tests {
 		if got := canonicalModelID(tt.in); got != tt.want {
 			t.Errorf("canonicalModelID(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestIsDefault400kModel(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"claude-opus-5-6", true},
+		{"claude-opus-5-6[1m]", true},
+		{"us.anthropic.claude-opus-5-6-v1:0", true},
+		{"claude-sonnet-5-6", true},
+		{"us.anthropic.claude-sonnet-5-6", true},
+		{"claude-opus-5-5", true},
+		{"claude-sonnet-5-5", true},
+		{"claude-haiku-5-5", true},
+		{"claude-opus-5", true},
+		{"claude-sonnet-5", true},
+		{"claude-opus-4-8", true},
+		{"claude-opus-4-7", true},
+		{"claude-fable-5", true},
+		{"claude-fable-5-2", true},
+		{"claude-mythos-5-2", true},
+		{"claude-opus-4-6[1m]", false},
+		{"claude-sonnet-4-6[1m]", false},
+		{"claude-opus-4-5@20251101", false},
+		{"claude-haiku-4-5", false},
+		{"claude-3-5-sonnet-20241022", false},
+		{"custom-gateway-model", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := isDefault400kModel(tt.id); got != tt.want {
+			t.Errorf("isDefault400kModel(%q) = %v, want %v", tt.id, got, tt.want)
+		}
+	}
+}
+
+func TestParseEnvCompactWindow(t *testing.T) {
+	tests := []struct {
+		in     string
+		want   int
+		wantOK bool
+	}{
+		{"200000", 200000, true},
+		{" 400000 ", 400000, true},
+		{"200k", 200000, true},
+		{"200K", 200000, true},
+		{"400k", 400000, true},
+		{"500K", 500000, true},
+		{"1m", 1000000, true},
+		{"1M", 1000000, true},
+		{" 500k ", 500000, true},
+		{"0.5m", 500000, true},
+		{"0.5M", 500000, true},
+		{"250.5k", 250500, true},
+		{"10000", 100000, true},
+		{"200", 100000, true},
+		{"50k", 100000, true},
+		{"2000000", 1000000, true},
+		{"2M", 1000000, true},
+		{"1.5M", 1000000, true},
+		{"9999999999999999999999M", 1000000, true},
+		{"99999999999999999999999", 1000000, true},
+		{"", 0, false},
+		{"   ", 0, false},
+		{"0", 0, false},
+		{"0k", 0, false},
+		{"0M", 0, false},
+		{"0.0m", 0, false},
+		{"-100", 0, false},
+		{"-200k", 0, false},
+		{"+200k", 0, false},
+		{"auto", 0, false},
+		{"abc", 0, false},
+		{"200kb", 0, false},
+		{"200 k", 0, false},
+		{"100.5", 0, false},
+		{".5m", 0, false},
+		{"5.m", 0, false},
+		{"1e5", 0, false},
+		{"k", 0, false},
+		{"M", 0, false},
+	}
+	for _, tt := range tests {
+		got, ok := parseEnvCompactWindow(tt.in)
+		if ok != tt.wantOK || got != tt.want {
+			t.Errorf("parseEnvCompactWindow(%q) = (%d, %v), want (%d, %v)", tt.in, got, ok, tt.want, tt.wantOK)
 		}
 	}
 }

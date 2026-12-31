@@ -120,6 +120,46 @@ func TestModelDisplayName(t *testing.T) {
 			want: "Mythos 5.2",
 		},
 		{
+			name: "opus 5.6",
+			id:   "claude-opus-5-6",
+			want: "Opus 5.6",
+		},
+		{
+			name: "opus 5.6 with [1m] context suffix",
+			id:   "claude-opus-5-6[1m]",
+			want: "Opus 5.6",
+		},
+		{
+			name: "opus 5.6 bedrock",
+			id:   "us.anthropic.claude-opus-5-6",
+			want: "Opus 5.6",
+		},
+		{
+			name: "opus 5.6 bedrock with version suffix",
+			id:   "us.anthropic.claude-opus-5-6-v1:0",
+			want: "Opus 5.6",
+		},
+		{
+			name: "sonnet 5.6",
+			id:   "claude-sonnet-5-6",
+			want: "Sonnet 5.6",
+		},
+		{
+			name: "sonnet 5.6 with [1m] context suffix",
+			id:   "claude-sonnet-5-6[1m]",
+			want: "Sonnet 5.6",
+		},
+		{
+			name: "sonnet 5.6 bedrock",
+			id:   "us.anthropic.claude-sonnet-5-6",
+			want: "Sonnet 5.6",
+		},
+		{
+			name: "sonnet 5.6 bedrock with version suffix",
+			id:   "us.anthropic.claude-sonnet-5-6-v1:0",
+			want: "Sonnet 5.6",
+		},
+		{
 			name: "bedrock cross-region id with version suffix",
 			id:   "us.anthropic.claude-opus-4-6-v1:0",
 			want: "Opus 4.6",

@@ -636,7 +636,7 @@ func newUsageRow(stdin *StdinData, compact CompactInfo, now time.Time) usageRow 
 	}
 	if cw.UsedPercentage != nil {
 		r.known = true
-		if capped && denom > 0 {
+		if capped && denom > 0 && r.tokens > 0 {
 			r.pct = min(100, max(0, (r.tokens*100+denom/2)/denom))
 		} else {
 			r.pct = int(*cw.UsedPercentage)

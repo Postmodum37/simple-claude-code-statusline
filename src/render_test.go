@@ -801,6 +801,87 @@ func TestRenderContextColors(t *testing.T) {
 	}
 }
 
+func TestRenderV21358AutoCompactEndToEnd(t *testing.T) {
+	for _, k := range []string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"} {
+		t.Setenv(k, "")
+	}
+	tests := []struct {
+		name     string
+		modelID  string
+		pct      float64
+		tokens   int
+		envWin   string
+		wantRow2 string
+	}{
+		{
+			name:     "Opus 5.6 auto 200k/400k",
+			modelID:  "claude-opus-5-6",
+			pct:      50,
+			tokens:   200000,
+			wantRow2: "━━━━━────┆ 50% 200k/400k↻",
+		},
+		{
+			name:     "Sonnet 5.6 auto near compact (355k/400k)",
+			modelID:  "claude-sonnet-5-6",
+			pct:      89,
+			tokens:   355000,
+			wantRow2: "━━━━━━━━━┆ 89% 355k/400k↻ ↻ 12k left",
+		},
+		{
+			name:     "Opus 5.6 auto at compact (370k/400k)",
+			modelID:  "claude-opus-5-6",
+			pct:      93,
+			tokens:   370000,
+			wantRow2: "━━━━━━━━━┆ 93% 370k/400k↻ ↻ compact!",
+		},
+		{
+			name:     "Opus 5.6 resumed >400k exception reconciles to 1m (450k/1m)",
+			modelID:  "claude-opus-5-6",
+			pct:      45,
+			tokens:   450000,
+			wantRow2: "━━━━━────┆ 45% 450k/1m",
+		},
+		{
+			name:     "Opus 5.6 load-raised 600k window (450k/600k)",
+			modelID:  "claude-opus-5-6",
+			pct:      75,
+			tokens:   450000,
+			wantRow2: "━━━━━━━━─┆ 75% 450k/600k↻",
+		},
+		{
+			name:     "CLAUDE_CODE_AUTO_COMPACT_WINDOW=500k override",
+			modelID:  "claude-opus-5-6",
+			pct:      50,
+			tokens:   250000,
+			envWin:   "500k",
+			wantRow2: "━━━━━────┆ 50% 250k/500k↻",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tt.envWin)
+			s := &StdinData{
+				Model: ModelInfo{ID: tt.modelID},
+				ContextWindow: ContextInfo{
+					UsedPercentage:    ptrFloat64(tt.pct),
+					TotalInputTokens:  tt.tokens,
+					ContextWindowSize: 1000000,
+				},
+			}
+			cfg := CompactConfig{
+				ModelID:          tt.modelID,
+				UsedPercentage:   s.ContextWindow.UsedPercentage,
+				TotalInputTokens: s.ContextWindow.TotalInputTokens,
+			}
+			compact := GetCompactThreshold(s.ContextWindow.ContextWindowSize, cfg)
+			_, _, row2 := renderAt(t, s, nil, compact, 100)
+			if row2 != tt.wantRow2 {
+				t.Errorf("row2:\n got %q\nwant %q", row2, tt.wantRow2)
+			}
+		})
+	}
+}
+
 // --- row 2: quota and session ---
 
 func TestRenderQuota(t *testing.T) {
